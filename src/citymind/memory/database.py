@@ -6,25 +6,16 @@ No live alerts are created by this module.
 """
 
 import sqlite3
+from contextlib import closing
 from pathlib import Path
+
+from citymind.runtime.context import ensure_active
+from citymind.runtime.sqlite import write_transaction
 
 
 DEFAULT_DB_PATH = Path("data/citymind_incidents.db")
 
-
-def initialize_database(
-    db_path: str | Path = DEFAULT_DB_PATH,
-) -> None:
-    """
-    Create the incident database and table if missing.
-    """
-
-    db_path = Path(db_path)
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-
-    with sqlite3.connect(db_path) as connection:
-        connection.execute(
-            """
+INCIDENT_SCHEMA = """
             CREATE TABLE IF NOT EXISTS incidents (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 measurement_value REAL NOT NULL,
@@ -36,7 +27,22 @@ def initialize_database(
                     DEFAULT CURRENT_TIMESTAMP
             )
             """
-        )
+
+
+def initialize_database(
+    db_path: str | Path = DEFAULT_DB_PATH,
+) -> None:
+    """
+    Create the incident database and table if missing.
+    """
+
+    ensure_active()
+    db_path = Path(db_path)
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+
+    ensure_active()
+    with closing(sqlite3.connect(db_path)) as connection, write_transaction(connection):
+        connection.execute(INCIDENT_SCHEMA)
 
 
 def save_incident(
@@ -82,28 +88,37 @@ def save_incident(
 
     initialize_database(db_path)
 
-    with sqlite3.connect(db_path) as connection:
-        cursor = connection.execute(
-            """
-            INSERT INTO incidents (
-                measurement_value,
-                measured_at,
-                data_status,
-                severity,
-                decision
-            )
-            VALUES (?, ?, ?, ?, ?)
-            """,
-            (
-                measurement_value,
-                measured_at,
-                data_status,
-                severity,
-                decision,
-            ),
+    ensure_active()
+    with closing(sqlite3.connect(db_path)) as connection, write_transaction(connection):
+        incident_id = insert_incident(
+            connection, measurement_value, measured_at, data_status, severity, decision
         )
-        incident_id = cursor.lastrowid
 
+    return incident_id
+
+
+def insert_incident(connection, measurement_value, measured_at, data_status, severity, decision):
+    """Insert a validated incident using the caller's transaction."""
+    cursor = connection.execute(
+        """
+        INSERT INTO incidents (
+            measurement_value,
+            measured_at,
+            data_status,
+            severity,
+            decision
+        )
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        (
+            measurement_value,
+            measured_at,
+            data_status,
+            severity,
+            decision,
+        ),
+    )
+    incident_id = cursor.lastrowid
     return incident_id
 
 
@@ -129,7 +144,7 @@ def get_incident(
     if not db_path.is_file():
         return None
 
-    with sqlite3.connect(db_path) as connection:
+    with closing(sqlite3.connect(db_path)) as connection:
         connection.row_factory = sqlite3.Row
 
         row = connection.execute(
@@ -172,7 +187,7 @@ def list_recent_incidents(
     if not db_path.is_file():
         return []
 
-    with sqlite3.connect(db_path) as connection:
+    with closing(sqlite3.connect(db_path)) as connection:
         connection.row_factory = sqlite3.Row
 
         rows = connection.execute(

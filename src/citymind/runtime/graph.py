@@ -35,7 +35,7 @@ def _stream_execution_scope(context, observation):
 
 
 class RuntimeGraph:
-    """Create an isolated runtime for every graph invocation."""
+    """Enforce graph limits within an existing trusted operation, or start a runtime."""
 
     def __init__(
         self,
@@ -46,13 +46,18 @@ class RuntimeGraph:
         self._graph = graph
         self._limits = limits
 
+    def _runtime_context(self):
+        if self._limits is None and (context := active_runtime.get()) is not None:
+            return context
+        return create_runtime_context(self._limits)
+
     def invoke(self, input, config=None, **kwargs):
         if "context" in kwargs:
             raise ValueError(
                 "External runtime context is not allowed"
             )
 
-        context = create_runtime_context(self._limits)
+        context = self._runtime_context()
         budget = context.budget
         token = active_runtime.set(context)
 
@@ -85,7 +90,7 @@ class RuntimeGraph:
                 "External runtime context is not allowed"
             )
 
-        context = create_runtime_context(self._limits)
+        context = self._runtime_context()
         budget = context.budget
         token = active_runtime.set(context)
 
@@ -132,7 +137,7 @@ class RuntimeGraph:
                 "External runtime context is not allowed"
             )
 
-        context = create_runtime_context(self._limits)
+        context = self._runtime_context()
         budget = context.budget
 
         with audit_scope(
@@ -181,7 +186,7 @@ class RuntimeGraph:
                 "External runtime context is not allowed"
             )
 
-        context = create_runtime_context(self._limits)
+        context = self._runtime_context()
         budget = context.budget
 
         with audit_scope(

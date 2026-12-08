@@ -40,3 +40,18 @@ def load_api_security_config() -> APISecurityConfig:
             "CITYMIND_API_OPERATOR_KEY", ""
         ),
     )
+
+
+def load_investigation_idempotency_config() -> str | None:
+    """Return the trusted pair UUID only when keyed operations are enabled."""
+    from uuid import UUID
+
+    if os.getenv("CITYMIND_API_IDEMPOTENCY_ENABLED") != "true":
+        return None
+    configured = os.getenv("CITYMIND_IDEMPOTENCY_PAIR_ID", "")
+    try:
+        if str(UUID(configured)) == configured:
+            return configured
+    except ValueError:
+        pass
+    return None

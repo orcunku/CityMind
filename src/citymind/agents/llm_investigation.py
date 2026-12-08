@@ -12,6 +12,7 @@ from citymind.llm.schemas import InvestigationOutput
 from citymind.llm.structured import generate_investigation_output
 from citymind.rag.query import build_semantic_query
 from citymind.rag.retriever import retrieve_rag_context
+from citymind.runtime.context import ensure_active
 
 
 def run_llm_investigation(
@@ -25,6 +26,7 @@ def run_llm_investigation(
 
     query = build_semantic_query(state)
 
+    ensure_active()
     context = retrieve_rag_context(
         query=query,
         provider=embedding_provider,
@@ -34,6 +36,7 @@ def run_llm_investigation(
 
     prompt = build_investigation_prompt(state, context)
 
+    ensure_active()
     result = generate_investigation_output(
         provider=llm_provider,
         prompt=prompt,

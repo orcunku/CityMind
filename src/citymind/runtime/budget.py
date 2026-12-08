@@ -19,6 +19,7 @@ from citymind.runtime.config import (
 from citymind.runtime.errors import (
     RuntimeLimitExceeded,
     RuntimeDeadlineExceeded,
+    RuntimeOperationCancelled,
     TokenBudgetExceeded,
     AgentStepLimitExceeded,
     ToolCallLimitExceeded,
@@ -31,7 +32,12 @@ from citymind.runtime.errors import (
 class RuntimeBudget:
     """Thread-safe resource budget for one workflow."""
 
-    def __init__(self, limits: RuntimeLimits) -> None:
+    def __init__(
+        self,
+        limits: RuntimeLimits,
+        *,
+        parent: "RuntimeBudget | None" = None,
+    ) -> None:
         validate_runtime_limits(limits)
 
         self._limits = limits
@@ -44,6 +50,10 @@ class RuntimeBudget:
             + limits.max_runtime_seconds
         )
 
+        self._parent = parent
+        if parent is not None:
+            self._deadline = min(self._deadline, parent._deadline)
+
         self._agent_steps = 0
         self._tool_calls = 0
         self._llm_calls = 0
@@ -53,7 +63,7 @@ class RuntimeBudget:
         self._token_reservations: dict[str, int] = {}
         self._consecutive_failures = 0
 
-        self._termination_error = None
+        self._termination_error: type[RuntimeLimitExceeded] | None = None
 
     @property
     def limits(self) -> RuntimeLimits:
@@ -83,8 +93,21 @@ class RuntimeBudget:
             if self._termination_error is not None:
                 raise self._termination_error()
 
+            if self._parent is not None:
+                self._parent.ensure_active()
+
             if time.monotonic() >= self._deadline:
                 self._terminate(RuntimeDeadlineExceeded)
+
+    def cancel(self) -> None:
+        """Fence work still running after its async owner is cancelled."""
+        with self._lock:
+            if self._termination_error is None:
+                self._termination_error = (
+                    RuntimeDeadlineExceeded
+                    if self.deadline_expired
+                    else RuntimeOperationCancelled
+                )
 
     def _consume(
         self,

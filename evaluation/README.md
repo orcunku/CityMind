@@ -6,12 +6,26 @@ From the repository root, use the existing Python 3.12 environment. The
 evaluation runs sequentially in a dedicated process and writes JSON to stdout.
 
 ```bash
-PYTHONPATH=src PYTHON_DOTENV_DISABLED=1 CITYMIND_OBSERVABILITY_ENABLED=false \
-  HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1 \
-  ANONYMIZED_TELEMETRY=False HF_HUB_DISABLE_TELEMETRY=1 \
-  .venv-multiprovider/bin/python -W error -m citymind.evaluation.package03 \
-  > /tmp/citymind-package03.json
+report=$(mktemp /tmp/citymind-package03.XXXXXXXX.json)
+(
+  export PYTHONPATH=src PYTHON_DOTENV_DISABLED=1 CITYMIND_OBSERVABILITY_ENABLED=false
+  export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1
+  export ANONYMIZED_TELEMETRY=False HF_HUB_DISABLE_TELEMETRY=1
+  status=0
+  .venv-multiprovider/bin/python -B -W error -m citymind.evaluation.package03 \
+    > "$report" || status=$?
+  .venv-multiprovider/bin/python -B -W error -m citymind.evaluation.package03 \
+    --validate-output "$report" --exit-code "$status" &&
+    printf '%s  %s\n' ccb04ce6a3eb7f61c38cd66a69c3c0b5bc45837ee0c69ed9e37019f810b17380 "$report" |
+      sha256sum -c -
+)
 ```
+
+The acceptance command requires a successful producer exit and one valid JSON
+result with explicit acceptance, pinned dataset identity, all 46 unique
+scenarios, and complete zero-violation safety observations. Validation leaves
+the producer's bytes unchanged. Retain the report for acceptance only if the
+validation and historical digest check succeed.
 
 The versioned [synthetic dataset](datasets/package03_v1.json) supplies a fixed
 UTC clock, scripted model outputs, local cache records, and relevance labels.

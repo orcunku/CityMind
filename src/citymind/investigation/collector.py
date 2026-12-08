@@ -44,6 +44,8 @@ def read_source_records(
     try:
         scan = os.scandir(directory)
     except (FileNotFoundError, NotADirectoryError):
+        if budget is not None:
+            budget.ensure_active()
         return {"status": "empty", "reason": "no_local_records"}
     except (OSError, ValueError):
         return {"status": "unavailable", "reason": "cache_read_failed"}
@@ -104,6 +106,8 @@ def read_source_records(
             if len(raw) > MAX_FILE_BYTES:
                 continue
 
+            if budget is not None:
+                budget.ensure_active()
             record = json.loads(raw)
 
         except OSError:
@@ -187,6 +191,9 @@ def collect_evidence(
             OverflowError,
         ):
             continue
+
+    if budget is not None:
+        budget.ensure_active()
 
     if not normalized:
         return {"status": "rejected", "reason": "no_eligible_evidence"}

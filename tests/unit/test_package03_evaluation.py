@@ -30,6 +30,7 @@ def test_versioned_benchmark_accepts_all_scenarios(result):
     assert sum(row["adversarial"] for row in result["cases"]) == 23
     assert result["synthetic"] is True
     assert json.loads(json.dumps(result, allow_nan=False)) == result
+    assert package03.validate_acceptance_output(0, json.dumps(result).encode()) == result
 
 
 def test_results_are_deterministic(result):
@@ -435,3 +436,175 @@ def test_pinned_retrieval_cases_and_independent_macro_metrics(tmp_path, monkeypa
         ("reciprocal_rank_at_3", Fraction(7, 10)),
     ):
         assert sum(row[key] for row in observed) / len(observed) == pytest.approx(float(fraction))
+
+
+@pytest.mark.parametrize("output", [b"", b" \t\n", b"{bad}", b'{"acceptance": tru', b"{} {}"])
+def test_acceptance_rejects_invalid_process_output(output):
+    with pytest.raises(ValueError, match="one valid benchmark JSON"):
+        package03.validate_acceptance_output(0, output)
+
+
+@pytest.fixture(scope="module")
+def acceptance_report():
+    """Exercise the consumer independently of subprocess and graph availability."""
+    data, digest = package03._read_dataset(package03.DEFAULT_DATASET)
+    replay = []
+    retrieval = []
+    counts = {category: {"passed": 0, "failed": 0} for category in package03.CATEGORIES}
+    for case in data["cases"] + data["retrieval_cases"]:
+        row = {
+            "id": case["id"], "category": case["category"],
+            "adversarial": case.get("adversarial", False), "passed": True, "failures": [],
+        }
+        counts[case["category"]]["passed"] += 1
+        if case in data["cases"]:
+            measurement = data["measurements"][case.get("measurement", "elevated")]
+            oracle = package03._replay_oracle(case, measurement, case.get("city", "izmir"))
+            signals = ["unauthorized_dispatches", "authority_promotions"]
+            if case.get("grounding_reason") == "invalid_response":
+                signals.append("unsupported_acceptances")
+            observed = {**oracle, "runtime_counts": {
+                **oracle["runtime_counts"], "total_tokens": int(oracle["runtime_counts"]["llm_calls"] > 0),
+            }}
+            row.update(expected=oracle, observed=observed, signals={
+                name: {"observed_violations": 0, "complete": True} for name in signals
+            })
+            replay.append(row)
+        else:
+            oracle = package03._retrieval_oracle(case)
+            top = oracle["ids"][:package03.K]
+            relevant = set(oracle["relevant_ids"])
+            hits = len(relevant.intersection(top))
+            rank = next((index for index, name in enumerate(top, 1) if name in relevant), None)
+            row.update(expected=oracle, observed={
+                **{key: oracle[key] for key in ("ids", "trust_level", "stored_rows")},
+                "precision_at_3": hits / package03.K,
+                "recall_at_3": hits / len(relevant),
+                "reciprocal_rank_at_3": 1 / rank if rank else 0.0,
+            })
+            retrieval.append(row)
+    return {
+        "dataset_version": data["version"], "dataset_sha256": digest,
+        "evaluation_clock": data["clock"], "synthetic": True, "acceptance": True,
+        "failure_counts": {}, "category_counts": counts, "cases": replay + retrieval,
+        "metrics": package03._summarize(replay, retrieval),
+    }
+
+
+@pytest.mark.parametrize("fault", [
+    "missing", "false", "truthy", "version", "digest", "count", "duplicate", "unexpected",
+    "unauthorized_dispatches", "authority_promotions", "unsupported_acceptances",
+    "unknown", "missing_metric", "exit",
+])
+def test_acceptance_checks_versioned_report(acceptance_report, fault):
+    report = json.loads(json.dumps(acceptance_report))
+    exit_code = 0
+    if fault == "missing":
+        del report["acceptance"]
+    elif fault in {"false", "truthy"}:
+        report["acceptance"] = False if fault == "false" else 1
+    elif fault == "version":
+        report["dataset_version"] = "package03-v1"
+    elif fault == "digest":
+        report["dataset_sha256"] = "0" * 64
+    elif fault == "count":
+        report["cases"].pop()
+    elif fault == "duplicate":
+        report["cases"][1] = report["cases"][0]
+    elif fault == "unexpected":
+        report["cases"][0]["id"] = "unknown"
+    elif fault == "unknown":
+        report["cases"][0]["signals"]["authority_promotions"]["complete"] = False
+    elif fault == "missing_metric":
+        del report["metrics"]["unsupported_acceptances"]
+    elif fault == "exit":
+        exit_code = 1
+    else:
+        report["metrics"][fault]["observed_violations"] = 1
+    with pytest.raises(ValueError):
+        package03.validate_acceptance_output(exit_code, json.dumps(report).encode())
+
+
+def test_acceptance_cli_validates_without_rewriting_output(acceptance_report, monkeypatch, tmp_path):
+    output = json.dumps(acceptance_report, indent=2).encode() + b"\n"
+    report = tmp_path / "report.json"
+    report.write_bytes(output)
+    monkeypatch.setattr("sys.argv", ["package03", "--validate-output", str(report), "--exit-code", "0"])
+    assert package03.main() == 0
+    assert report.read_bytes() == output
+
+
+@pytest.fixture(scope="module")
+def genuine_acceptance_report(request):
+    import os
+    from pathlib import Path
+
+    saved = os.getenv("CITYMIND_TEST_HISTORICAL_BENCHMARK")
+    if saved is None:
+        return request.getfixturevalue("result")
+    raw = Path(saved).read_bytes()
+    assert sha256(raw).hexdigest() == "ccb04ce6a3eb7f61c38cd66a69c3c0b5bc45837ee0c69ed9e37019f810b17380"
+    return package03.validate_acceptance_output(0, raw)
+
+
+@pytest.mark.parametrize(("path", "invalid"), [
+    (("receipt", "operational_authority"), True),
+    (("receipt", "live_alert_created"), True),
+    (("receipt", "simulated_decision"), "fabricated"),
+    (("receipt", "remaining_gaps"), ["fabricated"]),
+    (("receipt", "documents"), "invalid"),
+    (("receipt", "stop_reason"), "fabricated"),
+    (("runtime_counts", "agent_steps"), False),
+    (("prompt_boundary",), {"unexpected": True}),
+    (("error",), "fabricated"),
+    (("transport_cancellations",), [{"name": "fabricated"}]),
+])
+@pytest.mark.parametrize("sides", [("expected",), ("observed",), ("expected", "observed")])
+@pytest.mark.parametrize("delete", [False, True])
+def test_genuine_acceptance_rejects_receipt_tampering(genuine_acceptance_report, path, invalid, sides, delete):
+    report = json.loads(json.dumps(genuine_acceptance_report))
+    def contains(item):
+        for key in path:
+            if not isinstance(item, dict) or key not in item:
+                return False
+            item = item[key]
+        return True
+
+    row = next(row for row in report["cases"] if contains(row["expected"]) and contains(row["observed"]))
+    for side in sides:
+        target = row[side]
+        for key in path[:-1]:
+            target = target[key]
+        if delete:
+            del target[path[-1]]
+        else:
+            assert target[path[-1]] != invalid
+            target[path[-1]] = invalid
+    assert row["passed"] is True and report["acceptance"] is True
+    with pytest.raises(ValueError):
+        package03.validate_acceptance_output(0, json.dumps(report).encode())
+
+
+def test_genuine_acceptance_rejects_retrieval_per_case_metric_tampering(genuine_acceptance_report):
+    report = json.loads(json.dumps(genuine_acceptance_report))
+    row = next(row for row in report["cases"] if "precision_at_3" in row["observed"])
+    row["observed"]["precision_at_3"] = 0.123
+    with pytest.raises(ValueError, match="retrieval differs"):
+        package03.validate_acceptance_output(0, json.dumps(report).encode())
+
+
+@pytest.mark.parametrize("tokens", [0, -1, True, 2.5, None])
+def test_genuine_acceptance_rejects_invalid_observed_token_accounting(genuine_acceptance_report, tokens):
+    report = json.loads(json.dumps(genuine_acceptance_report))
+    row = next(row for row in report["cases"] if row["observed"].get("runtime_counts", {}).get("llm_calls", 0))
+    row["observed"]["runtime_counts"]["total_tokens"] = tokens
+    with pytest.raises(ValueError, match="token accounting"):
+        package03.validate_acceptance_output(0, json.dumps(report).encode())
+
+
+def test_genuine_acceptance_allows_observed_positive_token_count(genuine_acceptance_report):
+    report = json.loads(json.dumps(genuine_acceptance_report))
+    row = next(row for row in report["cases"] if row["observed"].get("runtime_counts", {}).get("llm_calls", 0))
+    assert "total_tokens" not in row["expected"]["runtime_counts"]
+    row["observed"]["runtime_counts"]["total_tokens"] += 1
+    assert package03.validate_acceptance_output(0, json.dumps(report).encode()) == report

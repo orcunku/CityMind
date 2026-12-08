@@ -1,5 +1,6 @@
 """Trusted workflow runtime context."""
 
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from uuid import uuid4
@@ -36,7 +37,7 @@ def create_runtime_context(
         limits = load_runtime_limits()
 
     return WorkflowRuntimeContext(
-        budget=RuntimeBudget(limits),
+        budget=RuntimeBudget(limits, parent=get_active_budget()),
     )
 
 
@@ -47,3 +48,21 @@ def get_active_budget() -> RuntimeBudget | None:
         return None
 
     return context.budget
+
+
+@contextmanager
+def operation_scope():
+    """Bind the trusted operation before graph construction and through publication."""
+    context = active_runtime.get() or create_runtime_context()
+    token = active_runtime.set(context)
+    try:
+        context.budget.ensure_active()
+        yield context.budget
+    finally:
+        active_runtime.reset(token)
+
+
+def ensure_active() -> None:
+    budget = get_active_budget()
+    if budget is not None:
+        budget.ensure_active()

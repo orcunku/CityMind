@@ -5,11 +5,13 @@ Calls tools through the CityMind MCP server
 using the standard MCP protocol.
 """
 
+import asyncio
 import json
 import os
 import sys
 from pathlib import Path
 
+from citymind.runtime.ownership import await_owned
 from citymind.tools.validation import validate_tool_arguments
 from anyio import BrokenResourceError, ClosedResourceError, EndOfStream
 from mcp import ClientSession, StdioServerParameters
@@ -63,6 +65,11 @@ async def call_citymind_mcp_tool(
         env=env,
     )
 
+    task = asyncio.create_task(_call_stdio(server_params, tool_name, arguments))
+    return await await_owned(task, on_cancel=task.cancel)
+
+
+async def _call_stdio(server_params, tool_name, arguments):
     try:
         async with stdio_client(server_params) as (
             read,

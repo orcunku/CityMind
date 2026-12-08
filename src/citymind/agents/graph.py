@@ -1,6 +1,8 @@
 
 from citymind.runtime.graph import RuntimeGraph
 from citymind.runtime.nodes import runtime_node
+from citymind.runtime.context import get_active_budget
+from citymind.runtime.ownership import await_owned
 from citymind.investigation.state import InvestigationState
 from citymind.investigation.config import InvestigationLimits
 from citymind.investigation.controller import (
@@ -12,6 +14,7 @@ from citymind.investigation.reporting import (
     investigation_stop_node,
     route_investigation_outcome,
 )
+import asyncio
 import os
 from typing import Any, TypedDict
 
@@ -22,6 +25,7 @@ from citymind.agents.coordinator import (
 from citymind.agents.memory_node import memory_node
 from citymind.agents.executor import execute_agent
 
+from langchain_core.runnables import RunnableLambda
 from langgraph.graph import END, START, StateGraph
 
 from citymind.detection.anomaly import detect_pm25_anomaly
@@ -404,6 +408,16 @@ def _investigation_stages(
     return builder
 
 
+def _owned_sync_node(function):
+    """Keep synchronous writers and optional providers owned by async graphs."""
+    async def run(state):
+        budget = get_active_budget()
+        task = asyncio.create_task(asyncio.to_thread(function, state))
+        return await await_owned(task, on_cancel=budget.cancel if budget else lambda: None)
+
+    return RunnableLambda(function, afunc=run)
+
+
 def build_citymind_graph(
     *,
     llm_provider=None,
@@ -453,11 +467,11 @@ def build_citymind_graph(
     )
     builder.add_node(
         "memory",
-        lambda state: execute_agent(
+        _owned_sync_node(lambda state: execute_agent(
             "memory",
             persist_memory_node,
             state,
-        ),
+        )),
     )
 
     # Finish workflow
@@ -473,7 +487,7 @@ def build_citymind_graph(
 
         builder.add_node(
             "action_proposal",
-            lambda state: execute_agent(
+            _owned_sync_node(lambda state: execute_agent(
                 "action_proposal",
                 lambda isolated_state: action_proposal_node(
                     isolated_state,
@@ -483,7 +497,7 @@ def build_citymind_graph(
                     ),
                 ),
                 state,
-            ),
+            )),
         )
 
         builder.add_edge(previous_node, "action_proposal")
@@ -514,7 +528,7 @@ def build_citymind_graph(
 
         builder.add_node(
             "llm_investigation",
-            lambda state: execute_agent(
+            _owned_sync_node(lambda state: execute_agent(
                 "llm_investigation",
                 lambda isolated_state: run_safe_llm_investigation(
                     isolated_state,
@@ -527,7 +541,7 @@ def build_citymind_graph(
                     ),
                 ),
                 state,
-            ),
+            )),
         )
 
         builder.add_edge(previous_node, "llm_investigation")
@@ -544,3 +558,15 @@ def build_citymind_graph(
 
 citymind_graph = build_citymind_graph()
 
+
+
+def _build_keyed_investigation_graph(raw_directory="data/raw"):
+    """Build the HTTP analysis and report stages without any business writer."""
+    builder = _investigation_stages(
+        enable_replanning=True,
+        investigation_limits=InvestigationLimits(),
+        raw_directory=raw_directory,
+    )
+    builder.add_node("action", lambda state: execute_agent("action", action_node, state))
+    builder.add_edge("action", END)
+    return RuntimeGraph(builder.compile())

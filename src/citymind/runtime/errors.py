@@ -72,3 +72,10 @@ class ConsecutiveFailureLimitExceeded(
 
     code = "consecutive_failure_limit_exceeded"
     message = "Consecutive failure limit exceeded."
+
+
+class RuntimeOperationCancelled(RuntimeLimitExceeded):
+    """Raised by a fence after the operation has been cancelled."""
+
+    code = "runtime_operation_cancelled"
+    message = "Workflow operation was cancelled."

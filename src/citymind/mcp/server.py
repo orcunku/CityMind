@@ -3,6 +3,10 @@ CITYMIND MCP Server.
 
 Exposes environmental monitoring tools
 through the Model Context Protocol.
+
+The supported stdio server and its tool handlers must not spawn subprocesses.
+The SDK owns direct-child cleanup and may leave descendants alive when the
+server exits normally. The stdio contract does not include process-tree cleanup.
 """
 
 from mcp.server.fastmcp import FastMCP

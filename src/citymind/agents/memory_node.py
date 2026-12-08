@@ -10,6 +10,8 @@ from pathlib import Path
 
 from citymind.memory.database import save_incident
 from citymind.memory.indexer import index_sqlite_incident
+from citymind.runtime.context import ensure_active
+from citymind.runtime.errors import RuntimeLimitExceeded
 
 
 def memory_node(
@@ -65,12 +67,15 @@ def memory_node(
 
     if chroma_path is not None:
         try:
+            ensure_active()
             index_result = index_sqlite_incident(
                 incident_id=incident_id,
                 db_path=db_path,
                 persist_directory=chroma_path,
             )
             result["vector_status"] = index_result["index_status"]
+        except RuntimeLimitExceeded:
+            raise
         except Exception:
             # Vector indexing must not invalidate SQLite persistence.
             result["vector_status"] = "unavailable"

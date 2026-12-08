@@ -11,6 +11,8 @@ from uuid import UUID
 
 from citymind.actions.schemas import ActionProposal, ActionType, HumanApproval
 from citymind.actions.policy import validate_proposal_policy
+from citymind.runtime.context import ensure_active
+from citymind.runtime.sqlite import fence_sqlite_write, write_transaction
 
 from citymind.memory.database import (
     DEFAULT_DB_PATH,
@@ -22,6 +24,7 @@ def _connect(
     db_path: str | Path = DEFAULT_DB_PATH,
 ) -> sqlite3.Connection:
     """Open a connection with foreign key enforcement."""
+    ensure_active()
     connection = sqlite3.connect(db_path)
 
     try:
@@ -41,8 +44,7 @@ def initialize_action_repository(
     initialize_database(db_path)
 
     with closing(_connect(db_path)) as connection:
-        with connection:
-            connection.execute("BEGIN IMMEDIATE")
+        with write_transaction(connection, immediate=True):
             connection.execute(
                 """
                 CREATE TABLE IF NOT EXISTS action_proposals (
@@ -144,8 +146,7 @@ def save_action_proposal(
     initialize_action_repository(db_path)
 
     with closing(_connect(db_path)) as connection:
-        with connection:
-            connection.execute("BEGIN IMMEDIATE")
+        with write_transaction(connection, immediate=True):
             validate_proposal_policy(proposal)
 
             existing = connection.execute(
@@ -159,6 +160,7 @@ def save_action_proposal(
             if existing is not None:
                 raise ValueError("Duplicate action proposal")
 
+            fence_sqlite_write(connection)
             connection.execute(
                 """
                 INSERT INTO action_proposals (
@@ -177,6 +179,7 @@ def save_action_proposal(
                 ),
             )
 
+            fence_sqlite_write(connection)
             connection.execute(
                 """
                 INSERT INTO action_audit (

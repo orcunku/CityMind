@@ -8,6 +8,8 @@ from pathlib import Path
 from uuid import UUID
 
 from citymind.investigation.records import InvestigationRecord
+from citymind.runtime.context import ensure_active
+from citymind.runtime.sqlite import write_transaction
 
 
 DEFAULT_DB_PATH = Path(
@@ -15,6 +17,15 @@ DEFAULT_DB_PATH = Path(
 )
 
 MAX_RECORD_BYTES = 256 * 1024
+
+HISTORY_SCHEMA = """
+                CREATE TABLE IF NOT EXISTS investigations (
+                    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+                    investigation_id TEXT NOT NULL UNIQUE,
+                    recorded_at TEXT NOT NULL,
+                    record_json TEXT NOT NULL
+                )
+            """
 
 
 def resolve_database_path(db_path=None):
@@ -34,23 +45,18 @@ def initialize_database(db_path=None):
 
     path = resolve_database_path(db_path)
 
+    ensure_active()
     path.parent.mkdir(
         parents=True,
         exist_ok=True,
     )
 
+    ensure_active()
     with closing(sqlite3.connect(path)) as connection:
 
-        with connection:
+        with write_transaction(connection):
 
-            connection.execute("""
-                CREATE TABLE IF NOT EXISTS investigations (
-                    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
-                    investigation_id TEXT NOT NULL UNIQUE,
-                    recorded_at TEXT NOT NULL,
-                    record_json TEXT NOT NULL
-                )
-            """)
+            connection.execute(HISTORY_SCHEMA)
 
 
 def save_investigation(
@@ -58,6 +64,23 @@ def save_investigation(
     db_path=None,
 ):
 
+    payload = encode_record(record)
+
+    path = resolve_database_path(db_path)
+
+    initialize_database(path)
+
+    ensure_active()
+    with closing(sqlite3.connect(path)) as connection:
+
+        with write_transaction(connection):
+
+            insert_investigation(connection, record, payload)
+
+    return str(record.investigation_id)
+
+
+def encode_record(record):
     if not isinstance(record, InvestigationRecord):
         raise TypeError("Invalid investigation record")
 
@@ -65,32 +88,26 @@ def save_investigation(
 
     if len(payload.encode("utf-8")) > MAX_RECORD_BYTES:
         raise ValueError("Investigation record too large")
+    return payload
 
-    path = resolve_database_path(db_path)
 
-    initialize_database(path)
-
-    with closing(sqlite3.connect(path)) as connection:
-
-        with connection:
-
-            connection.execute(
-                """
-                INSERT INTO investigations (
-                    investigation_id,
-                    recorded_at,
-                    record_json
-                )
-                VALUES (?, ?, ?)
-                """,
-                (
-                    str(record.investigation_id),
-                    record.recorded_at.isoformat(),
-                    payload,
-                ),
-            )
-
-    return str(record.investigation_id)
+def insert_investigation(connection, record, payload):
+    """Insert a validated snapshot using the caller's transaction."""
+    connection.execute(
+        """
+        INSERT INTO investigations (
+            investigation_id,
+            recorded_at,
+            record_json
+        )
+        VALUES (?, ?, ?)
+        """,
+        (
+            str(record.investigation_id),
+            record.recorded_at.isoformat(),
+            payload,
+        ),
+    )
 
 
 def decode_record(payload):

@@ -1,13 +1,18 @@
 """Optional advisory tool investigation."""
 
 import asyncio
+from threading import BoundedSemaphore, Lock
 
 from citymind.llm.errors import ToolSelectionRejected
 from citymind.llm.provider import LLMProvider
 from citymind.llm.tool_selection import select_tool
 from citymind.runtime import RuntimeBudget, RuntimeLimitExceeded
 from citymind.runtime.context import get_active_budget
-from citymind.tools.executor import ToolDispatch, ToolTransport, dispatch_advisory_tool
+from citymind.runtime.ownership import await_owned
+from citymind.tools.executor import ToolDispatch, ToolReason, ToolTransport, dispatch_advisory_tool
+
+
+_selector_slot = BoundedSemaphore(1)
 
 
 async def run_advisory_tool(
@@ -23,11 +28,52 @@ async def run_advisory_tool(
     try:
         if budget is not None:
             budget.ensure_active()
-        selection = await asyncio.to_thread(select_tool, state, provider, city_id=city_id)
+        if not _selector_slot.acquire(blocking=False):
+            return {
+                "tool_status": "unavailable",
+                "tool_name": None,
+                "tool_result": None,
+                "tool_reason": "selection_failed",
+            }
+
+        ownership = Lock()
+        pending = True
+
+        def release_queued(_task):
+            nonlocal pending
+            with ownership:
+                if pending:
+                    pending = False
+                    _selector_slot.release()
+
+        def select():
+            nonlocal pending
+            with ownership:
+                if not pending:
+                    return None
+                pending = False
+            try:
+                if budget is not None:
+                    budget.ensure_active()
+                return select_tool(state, provider, city_id=city_id)
+            finally:
+                _selector_slot.release()
+
+        worker = asyncio.to_thread(select)
+        try:
+            task = asyncio.create_task(worker)
+        except BaseException:
+            worker.close()
+            release_queued(None)
+            raise
+        # A cancelled queued task may race with executor startup. Only the
+        # winner of the ownership lock may release the slot.
+        task.add_done_callback(release_queued)
+        selection = await await_owned(task, on_cancel=lambda: None)
     except RuntimeLimitExceeded:
         raise
     except ToolSelectionRejected:
-        reason = "not_permitted"
+        reason: ToolReason = "not_permitted"
     except Exception:
         reason = "selection_failed"
     else:

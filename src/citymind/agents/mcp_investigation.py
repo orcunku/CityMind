@@ -7,6 +7,7 @@ to the measurement being investigated.
 
 import asyncio
 from citymind.runtime.context import get_active_budget
+from citymind.tools.executor import TOOL_TIMEOUT_SECONDS
 
 from datetime import datetime, timezone
 from typing import Any
@@ -72,26 +73,22 @@ async def mcp_investigation_node(
         "measured_at": measured_at,
     }
 
-    if budget is None:
-        quality = await call_citymind_mcp_tool(
-            "check_measurement_quality",
-            arguments,
-        )
-    else:
+    timeout: float = TOOL_TIMEOUT_SECONDS
+    if budget is not None:
         budget.consume_tool_call()
+        timeout = budget.tool_timeout()
 
-        try:
-            quality = await asyncio.wait_for(
-                call_citymind_mcp_tool(
-                    "check_measurement_quality",
-                    arguments,
-                ),
-                timeout=budget.tool_timeout(),
-            )
-        except TimeoutError:
+    try:
+        quality = await asyncio.wait_for(
+            call_citymind_mcp_tool("check_measurement_quality", arguments),
+            timeout=timeout,
+        )
+    except TimeoutError:
+        if budget is not None:
             budget.ensure_active()
-            raise
+        raise
 
+    if budget is not None:
         budget.ensure_active()
 
     if not isinstance(quality, dict):

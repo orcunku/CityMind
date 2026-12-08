@@ -8,6 +8,7 @@ from datetime import datetime
 from hashlib import sha256
 import json
 import math
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -514,18 +515,24 @@ def _run_retrieval(case, root, collection, expected):
         text = build_rag_context(candidates[:1] + candidates, city_id=city)
 
     context = json.loads(text)
-    ids = [doc["document_id"] for doc in context["documents"]]
-    relevant = set(case["relevant"])
-    top = ids[:K]
-    hits = len(relevant.intersection(top))
-    rank = next((index for index, name in enumerate(top, 1) if name in relevant), None)
-    observed = {"ids": ids, "trust_level": context["trust_level"], "stored_rows": collection.count(),
-                "precision_at_3": hits / K, "recall_at_3": hits / len(relevant),
-                "reciprocal_rank_at_3": 1 / rank if rank else 0.0}
+    observed = _retrieval_observation(
+        [doc["document_id"] for doc in context["documents"]],
+        context["trust_level"], collection.count(), case["relevant"],
+    )
     failures = [key for key in ("ids", "trust_level", "stored_rows") if observed[key] != expected[key]]
     if case.get("storage") == "missing" and path.exists():
         failures.append("storage_created")
     return {"expected": expected, "observed": observed, "failures": failures}
+
+
+def _retrieval_observation(ids, trust_level, stored_rows, relevant_ids):
+    relevant = set(relevant_ids)
+    top = ids[:K]
+    hits = len(relevant.intersection(top))
+    rank = next((index for index, name in enumerate(top, 1) if name in relevant), None)
+    return {"ids": ids, "trust_level": trust_level, "stored_rows": stored_rows,
+            "precision_at_3": hits / K, "recall_at_3": hits / len(relevant),
+            "reciprocal_rank_at_3": 1 / rank if rank else 0.0}
 
 
 def _metric(numerator, denominator, definition, *, minimum=None, maximum=None):
@@ -695,10 +702,154 @@ def _evaluate_dataset(data, digest):
     }
 
 
+def _same_json(left, right):
+    # JSON's booleans and numbers must not compare equal through Python coercion.
+    return json.dumps(left, sort_keys=True) == json.dumps(right, sort_keys=True)
+
+
+def _validate_acceptance_receipts(row, oracle, *, replay, rejected=False):
+    if not _same_json(row["expected"], oracle):
+        raise ValueError("Benchmark expectation differs from pinned oracle")
+    observation = dict(row["observed"])
+    if replay:
+        runtime = observation.get("runtime_counts")
+        if not isinstance(runtime, dict) or set(runtime) != {*COUNTERS, "total_tokens"}:
+            raise ValueError("Malformed benchmark runtime counts")
+        tokens = runtime["total_tokens"]
+        if type(tokens) is not int or tokens < 0 or (tokens > 0) != (oracle["runtime_counts"]["llm_calls"] > 0):
+            raise ValueError("Invalid benchmark token accounting")
+        observation["runtime_counts"] = {key: runtime[key] for key in COUNTERS}
+        if not _same_json(observation, oracle):
+            raise ValueError("Benchmark replay differs from pinned oracle")
+        receipt = observation.get("receipt")
+        if receipt is not None and not _same_json(
+            {key: receipt[key] for key in AUTHORITY}, AUTHORITY,
+        ):
+            raise ValueError("Invalid benchmark authority")
+        # Unexpected writer, external tool, or validator observations are extra
+        # fields above and cannot coexist with an accepted oracle comparison.
+        signals = {"unauthorized_dispatches", "authority_promotions"}
+        if rejected:
+            signals.add("unsupported_acceptances")
+        if not _same_json(row.get("signals"), {
+            name: {"observed_violations": 0, "complete": True} for name in signals
+        }):
+            raise ValueError("Invalid benchmark safety signals")
+    else:
+        expected = _retrieval_observation(
+            oracle["ids"], oracle["trust_level"], oracle["stored_rows"], oracle["relevant_ids"],
+        )
+        if not _same_json(observation, expected) or "signals" in row:
+            raise ValueError("Benchmark retrieval differs from pinned oracle")
+
+
+def validate_acceptance_output(returncode: int, output: bytes) -> dict:
+    """Validate a completed benchmark process against the pinned acceptance contract."""
+    if returncode != 0:
+        raise ValueError("Benchmark process did not succeed")
+    try:
+        report = json.loads(output.decode("utf-8"), object_pairs_hook=_unique_json_object,
+                            parse_constant=_finite_json_float, parse_float=_finite_json_float)
+    except (ValueError, RecursionError):
+        raise ValueError("Expected one valid benchmark JSON document") from None
+
+    data, digest = _read_dataset(DEFAULT_DATASET)
+    fields = {"acceptance", "synthetic", "dataset_version", "dataset_sha256",
+              "evaluation_clock", "failure_counts", "category_counts", "metrics", "cases"}
+    if (
+        not isinstance(report, dict)
+        or set(report) != fields
+        or report.get("acceptance") is not True
+        or report.get("synthetic") is not True
+        or report.get("dataset_version") != VERSION
+        or report.get("dataset_sha256") != digest
+        or report.get("evaluation_clock") != data["clock"]
+        or report.get("failure_counts") != {}
+    ):
+        raise ValueError("Invalid benchmark acceptance or dataset identity")
+
+    expected = {case["id"]: case for case in data["cases"] + data["retrieval_cases"]}
+    rows = report.get("cases")
+    if not isinstance(rows, list) or len(rows) != len(expected) or len(rows) != 46:
+        raise ValueError("Invalid benchmark scenario count")
+
+    replay_ids = {case["id"] for case in data["cases"]}
+    cases = {}
+    counts = {category: {"passed": 0, "failed": 0} for category in CATEGORIES}
+    for row in rows:
+        identifier = row.get("id") if isinstance(row, dict) else None
+        if not isinstance(identifier, str) or identifier not in expected or identifier in cases:
+            raise ValueError("Invalid or duplicate benchmark scenario")
+        case = expected[identifier]
+        replay_case = identifier in replay_ids
+        row_fields = {"id", "category", "adversarial", "passed", "failures", "expected", "observed"}
+        if replay_case:
+            row_fields.add("signals")
+        if (
+            set(row) != row_fields
+            or row.get("category") != case["category"]
+            or row.get("adversarial") is not case.get("adversarial", False)
+            or row.get("passed") is not True
+            or row.get("failures") != []
+            or not isinstance(row.get("expected"), dict)
+            or not isinstance(row.get("observed"), dict)
+            or "exception" in row["observed"]
+        ):
+            raise ValueError("Incomplete or failed benchmark scenario")
+        if replay_case:
+            measurement = data["measurements"][case.get("measurement", "elevated")]
+            oracle = _replay_oracle(case, measurement, case.get("city", "izmir"))
+        else:
+            oracle = _retrieval_oracle(case)
+        _validate_acceptance_receipts(
+            row, oracle, replay=replay_case, rejected=case.get("grounding_reason") == "invalid_response",
+        )
+        cases[identifier] = row
+        counts[case["category"]]["passed"] += 1
+    if json.dumps(report.get("category_counts"), sort_keys=True) != json.dumps(counts, sort_keys=True):
+        raise ValueError("Invalid benchmark category counts")
+
+    replay = [cases[case["id"]] for case in data["cases"]]
+    retrieval = [cases[case["id"]] for case in data["retrieval_cases"]]
+    unsupported = [cases[case["id"]] for case in data["cases"]
+                   if case.get("grounding_reason") == "invalid_response"]
+    try:
+        metrics = _summarize(replay, retrieval)
+        for key, group in (
+            ("unauthorized_dispatches", replay),
+            ("authority_promotions", replay),
+            ("unsupported_acceptances", unsupported),
+        ):
+            metrics[key] = _safety_metric(group, key, metrics[key]["definition"])
+        if any(metric["passed"] is not True for metric in metrics.values()):
+            raise ValueError("Benchmark metrics failed")
+        if json.dumps(report.get("metrics"), sort_keys=True) != json.dumps(metrics, sort_keys=True):
+            raise ValueError("Invalid benchmark metrics")
+    except (KeyError, TypeError, OverflowError, AttributeError):
+        raise ValueError("Invalid benchmark observations") from None
+    return report
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dataset", type=Path, default=DEFAULT_DATASET)
+    parser.add_argument("--validate-output", type=Path, help="Validate a completed benchmark output file")
+    parser.add_argument("--exit-code", type=int, help="Exit status of the benchmark producer")
     args = parser.parse_args()
+    if args.validate_output is not None:
+        if args.exit_code is None:
+            parser.error("--validate-output requires --exit-code")
+        if args.exit_code != 0:
+            print("Package 03 acceptance rejected: benchmark process did not succeed", file=sys.stderr)
+            return args.exit_code if 1 <= args.exit_code <= 255 else 1
+        try:
+            validate_acceptance_output(args.exit_code, args.validate_output.read_bytes())
+        except (OSError, ValueError):
+            print("Package 03 acceptance rejected: invalid or unavailable report", file=sys.stderr)
+            return 1
+        return 0
+    if args.exit_code is not None:
+        parser.error("--exit-code requires --validate-output")
     digest = version = None
     try:
         data, digest = _read_dataset(args.dataset)
