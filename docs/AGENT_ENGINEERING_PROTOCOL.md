@@ -66,3 +66,7 @@ Specify the exact absolute report path under `/workspaces/CityMind/.local-report
 Include the actual line count, SHA-256, permissions and verdict in the delivery footer along with the required reporting fields above. If plan mode prevents writing, report `REPORT_BLOCKED_BY_PLAN_MODE` and name the required path. Explicitly record missing evidence, actual blockers and unexecuted checks. Fabricated results and silent report omission are prohibited.
 
 End assignments with an explicit end-of-assignment marker. Verify receipt through that marker before executing. Stop on a truncated assignment and identify the missing marker.
+
+## Procedure anchors and process receipts
+
+Pin the reviewed procedure via a separately held policy digest before any qualifying run. Identify implementation candidate policies as such and record the independent review separately. Preserve observed child exits and intended writer exits as distinct fields. The terminal receipt writer can attest only to exits it observed. Record historical and operational deviations without altering the original authorization.

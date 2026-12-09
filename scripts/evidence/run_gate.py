@@ -14,7 +14,7 @@ import subprocess
 import sys
 import tempfile
 
-from verify_manifest import sha256, verify
+from verify_manifest import seal, sha256
 
 
 from provenance import BENCHMARK, EVIDENCE_ROOT, STARTUP_ENV, capture, verify_evidence_root
@@ -69,7 +69,7 @@ def save(path, text):
 def run(profile, context, evidence, state):
     started = timestamp()
     initial = capture(ROOT, profile)
-    provenance = {"version": 1, "profile": profile, "context": context, "started": started,
+    provenance = {"version": 2, "profile": profile, "context": context, "started": started,
                   "runner_argv": sys.argv, "runner_cwd": os.getcwd(), "before": initial}
     save(evidence / "provenance-before.json", json.dumps(provenance, indent=2) + "\n")
     artifacts = set(TOOLS) | {"provenance-before.json"}
@@ -88,7 +88,7 @@ def run(profile, context, evidence, state):
     save(evidence / "runner-identity.json", json.dumps(identities, indent=2) + "\n")
     artifacts.add("runner-identity.json")
 
-    for name in ("home", "tmp", "work"):
+    for name in ("home", "tmp", "work", "cache"):
         (state / name).mkdir(mode=0o700)
     env = {
         "PATH": "/usr/bin:/bin",
@@ -109,7 +109,7 @@ def run(profile, context, evidence, state):
         "CITYMIND_CHROMA_PATH": str(state / "chroma"),
     }
     cwd = state / "work"
-    python = [str(PYTHON), "-B", "-W", "error"]
+    python = [str(PYTHON), "-B", "-X", f"pycache_prefix={state / 'cache'}", "-W", "error"]
     host_namespace = os.readlink("/proc/self/ns/net")
 
     def record(stream, **entry):
@@ -147,9 +147,13 @@ def run(profile, context, evidence, state):
                 record(results, step=name, status="FAIL", phase="launch", exit_code=None,
                        error=str(error), started=started, ended=timestamp())
                 return 1
+            for stream in (stdout, stderr):
+                stream.flush()
+                os.fsync(stream.fileno())
             preflight_passed = "preflight=PASS" in (evidence / network_name).read_text().splitlines()
             record(results, step=name, exit_code=status,
-                   phase="payload" if preflight_passed else "preflight",
+                   phase=("payload" if preflight_passed else
+                          "setup" if not (evidence / network_name).stat().st_size else "preflight"),
                    status="PASS" if status == 0 and preflight_passed else "FAIL",
                    started=started, ended=timestamp())
             status = status or int(not preflight_passed)
@@ -182,7 +186,7 @@ def run(profile, context, evidence, state):
                 )
                 if profile == "isolation":
                     status = step("isolation", python + [
-                        "-m", "pytest", f"--confcutdir={ROOT}", "-p", "no:cacheprovider", "-q", "--tb=short",
+                        "-m", "pytest", f"--confcutdir={ROOT}", "-p", "no:cacheprovider", "-v", "--tb=short",
                         *(str(ROOT / "tests/unit" / f"test_{name}.py") for name in modules),
                     ])
                 else:
@@ -191,14 +195,14 @@ def run(profile, context, evidence, state):
                     output = evidence / "benchmark.json"
                     digest = sha256(output) if output.is_file() else None
                     benchmark = {"expected": BENCHMARK, "observed": digest, "match": digest == BENCHMARK}
-                    if digest is not None:
-                        # Validate even a nonzero producer exit so the original result is evaluated.
+                    if status == 0 and digest is not None:
                         validation = step("validator", producer + [
                             "--validate-output", str(output), "--exit-code", str(status),
                         ], extra={"producer_exit_code": status, "producer_sha256": digest})
                         status = status or validation or int(digest != BENCHMARK)
                     else:
-                        step("validator", producer, dependency=status or 1)
+                        status = status or 1
+                        step("validator", producer, dependency=status)
         except Interrupted as error:
             interrupted = True
             status = 128 + error.args[0]
@@ -221,7 +225,7 @@ def run(profile, context, evidence, state):
     steps = [json.loads(line) for line in (evidence / "exit-codes.jsonl").read_text().splitlines()]
     status = status or int(after < HEADROOM or not integrity)
     result = {
-        "version": 1, "profile": profile, "status": "INTERRUPTED" if interrupted else ("FAIL" if status else "PASS"),
+        "version": 2, "profile": profile, "status": "INTERRUPTED" if interrupted else ("FAIL" if status else "PASS"),
         "intended_exit": status, "steps": steps, "benchmark": benchmark,
         "failure_reason": failure_reason, "integrity": integrity,
         "disk": {"free_bytes": after, "minimum_bytes": HEADROOM, "pass": after >= HEADROOM},
@@ -230,14 +234,14 @@ def run(profile, context, evidence, state):
     artifacts.update(("provenance.json", "run-result.json"))
     if {path.name for path in evidence.iterdir()} != artifacts:
         raise ValueError("unexpected evidence artifact")
-    save(evidence / "SHA256SUMS", "".join(f"{sha256(evidence / name)}  {name}\n" for name in sorted(artifacts)))
-    verify(evidence)
+    seal(evidence)
     return status
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("profile", choices=("fixture", "isolation", "benchmark"))
+    parser.add_argument("--state-dir", required=True, type=Path)
     parser.add_argument("--context", required=True, choices=("implementation", "owner", "independent"))
     args = parser.parse_args()
     if dict(os.environ) != STARTUP_ENV or not sys.flags.ignore_environment or not sys.dont_write_bytecode:
@@ -251,14 +255,20 @@ def main():
         parser.exit(1, f"invalid evidence root: {error}\n")
     if shutil.disk_usage(ROOT).free < HEADROOM:
         parser.exit(1, "insufficient workspace headroom\n")
-    evidence = Path(tempfile.mkdtemp(prefix=f"p04b3-i1-r1-{args.context}-{args.profile}.", dir=EVIDENCE_ROOT))
+    evidence = Path(tempfile.mkdtemp(prefix=f"p04b3-i1-r2-{args.context}-{args.profile}.", dir=EVIDENCE_ROOT))
     evidence.chmod(0o700)
     print(f"EVIDENCE_DIRECTORY={evidence}", flush=True)
     signal.signal(signal.SIGINT, interrupt)
     signal.signal(signal.SIGTERM, interrupt)
     try:
-        with tempfile.TemporaryDirectory(prefix="citymind-i1-state.", dir="/tmp") as temporary:
-            return run(args.profile, args.context, evidence, Path(temporary))
+        state = args.state_dir
+        info = state.lstat()
+        if (state.parent not in (Path("/tmp"), Path(sys.pycache_prefix).parent)
+                or not state.name.startswith("citymind-i1-state.")
+                or state.resolve() != state or not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+                or stat.S_IMODE(info.st_mode) != 0o700 or any(state.iterdir())):
+            raise ValueError("invalid driver-owned state directory")
+        return run(args.profile, args.context, evidence, state)
     except Interrupted as error:
         parser.exit(128 + error.args[0], "interrupted before bundle could seal\n")
     except (OSError, ValueError, subprocess.SubprocessError) as error:

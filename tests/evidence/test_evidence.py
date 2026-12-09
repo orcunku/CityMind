@@ -1,6 +1,8 @@
 """Fixtures for the I1 evidence tools, independent of application tests."""
 
 import json
+import py_compile
+import shlex
 import os
 import tempfile
 from pathlib import Path
@@ -129,49 +131,219 @@ def reseal(directory):
         for p in sorted(directory.iterdir()) if p.name != "SHA256SUMS"))
 
 
-@pytest.mark.parametrize("scenario", ["missing", "interrupted", "receipt", "contradiction", "digest"])
-def test_run_semantics(tmp_path, scenario):
+WHEN = "2026-12-09T20:00:00+00:00"
+
+
+def synthetic_isolation(tmp_path):
     bundle = tmp_path / "bundle"
     receipt = tmp_path / "receipt"
     bundle.mkdir(mode=0o700)
     receipt.mkdir(mode=0o700)
-    benchmark = scenario == "digest"
-    profile = "benchmark" if benchmark else "isolation"
-    steps = []
-    commands = []
-    for name in (("producer", "validator") if benchmark else ()):
-        steps.append({"step": name, "phase": "payload", "status": "PASS", "exit_code": 0})
-        commands.append({"step": name})
-        put(bundle, "benchmark.json" if name == "producer" else f"{name}.stdout", "")
-        put(bundle, f"{name}.stderr", "")
-        put(bundle, f"{name}.network", "preflight=PASS\n")
+    python = "/approved/python"
+    state = "/tmp/citymind-i1-state.synthetic"
+    modules = [f"tests/unit/test_synthetic_{i}.py" for i in range(9)]
+    argv = [python, "-m", "pytest", *modules]
+    env = {"HOME": f"{state}/home"}
+    spec = {"step": "isolation", "argv": argv, "environment": {"HOME": "{STATE}/home"},
+            "cwd": "{STATE}/work"}
+    policy_path = tmp_path / "external-policy.json"
+    put(bundle, "tool.py", "runner")
+    put(receipt, "tool.py", "runner")
+    hashes = {"tool.py": sha256(bundle / "tool.py")}
+    identity = {
+        "head": "a" * 40, "head_tree": "b" * 40, "branch": "synthetic",
+        "status": [], "index_diff_empty": True,
+        "baseline": {"path": "/baseline", "sha256": "c" * 64, "verified_paths": 415},
+        "interpreter": {"path": python, "realpath": python, "version": "3.12.3", "sha256": "d" * 64},
+        "candidates": {"tool.py": "e" * 64}, "executables": {"/tool": "f" * 64},
+    }
+    policy = {
+        "version": 2, "authority": "implementation-candidate", "repo": "/repo",
+        "identity": {"isolation": identity, "fixture": identity,
+                     "benchmark": {**identity, "benchmark_inputs": {"/dataset": "e" * 64}}}, "runners": hashes, "drivers": hashes,
+        "profiles": {
+            "fixture": {"commands": [{**spec, "step": name}
+                                     for name in ("fixture-tests", "fixture", "dependent")],
+                        "identities": ["synthetic::test_fixture"], "count": 1},
+            "isolation": {"commands": [spec], "identities": [], "count": 265},
+            "benchmark": {"commands": [{**spec, "step": name} for name in ("producer", "validator")],
+                          "identities": [], "count": 0},
+        },
+    }
+    put(tmp_path, policy_path.name, policy)
+    put(bundle, "runner-identity.json", hashes)
+    put(receipt, "driver-identities.json", hashes)
+    runner = [str(receipt / "run_gate.py"), "isolation", "--context", "implementation", "--state-dir", state]
+    put(receipt, "runner.command.json", {
+        "argv": [python, "-EB", "-X", "pycache_prefix=/tmp/citymind-r2-cache.synthetic", *runner],
+        "environment": {"PATH": "/usr/bin:/bin", "LC_ALL": "C"}, "cwd": "/repo", "started": WHEN,
+    })
+    put(bundle, "provenance.json", {
+        "version": 2, "profile": "isolation", "context": "implementation", "started": WHEN,
+        "ended": WHEN, "runner_argv": runner, "runner_cwd": "/repo",
+        "before": identity, "after": identity,
+    })
+    step = {"step": "isolation", "phase": "payload", "status": "PASS", "exit_code": 0,
+            "started": WHEN, "ended": WHEN}
+    rendered = ["/usr/bin/env", "-i", f"HOME={env['HOME']}", "/usr/bin/unshare", "--user",
+                "--map-root-user", "--net", "/bin/bash", str(bundle / "network_preflight.sh"),
+                "offline", python, "net:[123]", str(bundle / "isolation.network"), *argv]
+    command = {"step": "isolation", "cwd": f"{state}/work", "started": WHEN,
+               "argv": argv, "sanitized_command": shlex.join(rendered)}
+    ids = [f"{modules[i % len(modules)]}::test_{i} PASSED" for i in range(265)]
+    put(bundle, "isolation.stdout", "\n".join(ids) + "\n=== 265 passed in 1.0s ===\n")
+    put(bundle, "isolation.stderr", "")
+    put(bundle, "isolation.network", "preflight=PASS\n")
     free = 3 * 1024**3
-    put(bundle, "exit-codes.jsonl", "".join(json.dumps(s) + "\n" for s in steps))
-    put(bundle, "commands.jsonl", "".join(json.dumps(c) + "\n" for c in commands))
-    put(bundle, "provenance.json", {"profile": profile, "before": {}, "after": {}})
-    put(bundle, "disk.json", {"workspace_free_after": free})
-    result = {"version": 1, "profile": profile, "steps": steps, "integrity": True,
+    put(bundle, "disk.json", {"workspace_free_before": free, "workspace_free_after": free})
+    result = {"version": 2, "profile": "isolation", "steps": [step], "integrity": True,
               "disk": {"free_bytes": free, "minimum_bytes": free, "pass": True},
-              "intended_exit": 143, "status": "INTERRUPTED", "benchmark": None,
-              "failure_reason": None}
-    if scenario == "contradiction":
-        result.update(status="PASS", intended_exit=0)
-    if benchmark:
-        from provenance import BENCHMARK
-        result.update(status="PASS", intended_exit=0, benchmark={
-            "expected": BENCHMARK, "observed": sha256(bundle / "benchmark.json"), "match": False})
-    put(bundle, "run-result.json", result)
-    if scenario != "missing":
-        reseal(bundle)
-    put(receipt, "outer-receipt.json", {"version": 1, "bundle": str(bundle),
-        "observed_exit": 0 if scenario == "receipt" else result["intended_exit"],
-        "manifest_sha256": sha256(bundle / "SHA256SUMS") if scenario != "missing" else None})
-    reseal(receipt)
-    if scenario in ("missing", "interrupted"):
-        assert verify_outcome(bundle, receipt) == ("INCOMPLETE" if scenario == "missing" else "INTERRUPTED")
+              "intended_exit": 0, "status": "PASS", "benchmark": None, "failure_reason": None}
+    return bundle, receipt, policy_path, result, [command]
+
+
+def synthetic_profile(tmp_path, profile):
+    from provenance import BENCHMARK, HISTORICAL
+
+    bundle, receipt, policy, result, commands = synthetic_isolation(tmp_path)
+    policy_value = json.loads(policy.read_text())
+    policy_before = policy_value["identity"][profile]
+    provenance_path = bundle / "provenance.json"
+    provenance_record = json.loads(provenance_path.read_text())
+    provenance_record.update(profile=profile, before=policy_before, after=policy_before)
+    provenance_record["runner_argv"][1] = profile
+    put(bundle, provenance_path.name, provenance_record)
+    runner_path = receipt / "runner.command.json"
+    runner_record = json.loads(runner_path.read_text())
+    runner_record["argv"][5] = profile
+    put(receipt, runner_path.name, runner_record)
+    original = commands[0]
+    rendered = shlex.split(original["sanitized_command"])
+    prefix = rendered[:-len(original["argv"])]
+    result["profile"] = profile
+
+    if profile == "fixture":
+        steps = [("fixture-tests", 0), ("fixture", 7)]
+        result.update(status="FAIL", intended_exit=7)
     else:
-        with pytest.raises(ValueError, match="mismatch|contradicts"):
-            verify_outcome(bundle, receipt)
+        steps = [("producer", 0), ("validator", 0)]
+        result["benchmark"] = {"observed": BENCHMARK, "expected": BENCHMARK, "match": True}
+
+    result["steps"] = []
+    commands = []
+    for step, code in steps:
+        spec = next(row for row in policy_value["profiles"][profile]["commands"] if row["step"] == step)
+        args = ["/approved/python", "-c", step]
+        spec["argv"] = args
+        if step == "validator":
+            args += ["--validate-output", str(bundle / "benchmark.json"), "--exit-code", "0"]
+            spec["argv"] = [*args[:-3], "{BUNDLE}/benchmark.json", "--exit-code", "{PRODUCER_EXIT}"]
+        result["steps"].append({
+            "step": step, "phase": "payload", "status": "PASS" if code == 0 else "FAIL",
+            "exit_code": code, "started": WHEN, "ended": WHEN,
+        })
+        command = {**original, "step": step, "argv": args, "sanitized_command":
+                   shlex.join([*prefix[:-1], str(bundle / f"{step}.network"), *args])}
+        if step == "validator":
+            command.update(producer_exit_code=0, producer_sha256=BENCHMARK)
+        commands.append(command)
+        put(bundle, f"{step}.network", "preflight=PASS\n")
+        put(bundle, f"{step}.stderr", "fixture stderr\n" if step == "fixture" else "")
+        if step == "producer":
+            output = bundle / "benchmark.json"
+            output.write_bytes(HISTORICAL.read_bytes())
+            output.chmod(0o600)
+        else:
+            put(bundle, f"{step}.stdout", {
+                "fixture-tests": "synthetic::test_fixture PASSED\n=== 1 passed in 1.0s ===\n",
+                "fixture": "fixture stdout\n",
+            }.get(step, ""))
+    if profile == "fixture":
+        result["steps"].append({"step": "dependent", "status": "SKIPPED",
+                                "exit_code": None, "reason": "dependency"})
+    for path in bundle.glob("isolation.*"):
+        path.unlink()
+    put(tmp_path, policy.name, policy_value)
+    return bundle, receipt, policy, result, commands
+
+
+def test_positive_fixture_and_benchmark(tmp_path):
+    for profile, expected in (("fixture", "EXPECTED_FIXTURE_FAILURE"), ("benchmark", "PASS")):
+        path = tmp_path / profile
+        path.mkdir(mode=0o700)
+        bundle, receipt, policy, result, commands = synthetic_profile(path, profile)
+        finish_synthetic(bundle, receipt, result, commands)
+        assert verify_outcome(bundle, receipt, policy, sha256(policy)) == expected
+def finish_synthetic(bundle, receipt, result, commands, *, observed=None, sealed=True):
+    put(bundle, "run-result.json", result)
+    put(bundle, "exit-codes.jsonl", "".join(json.dumps(s) + "\n" for s in result["steps"]))
+    put(bundle, "commands.jsonl", "".join(json.dumps(c) + "\n" for c in commands))
+    if sealed:
+        reseal(bundle)
+    exit_code = result["intended_exit"] if observed is None else observed
+    put(receipt, "outer-receipt.json", {
+        "version": 2, "bundle": str(bundle), "observed_exit": exit_code,
+        "manifest_sha256": sha256(bundle / "SHA256SUMS") if sealed else None,
+    })
+    put(receipt, "runner.stdout", f"EVIDENCE_DIRECTORY={bundle}\n")
+    put(receipt, "runner.exit.json", {"observed_exit": exit_code, "ended": WHEN})
+    reseal(receipt)
+
+
+@pytest.mark.parametrize("scenario", ["missing", "interrupted", "receipt", "contradiction", "digest"])
+def test_run_semantics(tmp_path, scenario):
+    if scenario == "digest":
+        bundle, receipt, policy, result, commands = synthetic_profile(tmp_path, "benchmark")
+    else:
+        bundle, receipt, policy, result, commands = synthetic_isolation(tmp_path)
+    if scenario == "interrupted":
+        result.update(status="INTERRUPTED", intended_exit=143, steps=[])
+    if scenario == "contradiction":
+        result["steps"][0]["exit_code"] = 7
+    if scenario == "digest":
+        put(bundle, "benchmark.json", "substituted benchmark bytes")
+        result["profile"] = "benchmark"
+    finish_synthetic(bundle, receipt, result, commands,
+                     observed=1 if scenario == "receipt" else None, sealed=scenario != "missing")
+    if scenario in ("missing", "interrupted"):
+        assert verify_outcome(bundle, receipt, policy, sha256(policy)) == (
+            "INCOMPLETE" if scenario == "missing" else "INTERRUPTED")
+    else:
+        with pytest.raises(ValueError):
+            verify_outcome(bundle, receipt, policy, sha256(policy))
+
+
+def test_external_policy(tmp_path):
+    bundle, receipt, policy, result, commands = synthetic_isolation(tmp_path)
+    finish_synthetic(bundle, receipt, result, commands)
+    assert verify_outcome(bundle, receipt, policy, sha256(policy)) == "PASS"
+    with pytest.raises(ValueError, match="required"):
+        verify_outcome(bundle, receipt)
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        verify_outcome(bundle, receipt, policy, "0" * 64)
+
+
+def test_duplicate_keys():
+    from procedure import parse
+    with pytest.raises(ValueError, match="duplicate JSON key"):
+        parse('{"version": 2, "version": 1}')
+
+
+def test_stale_bytecode(tmp_path):
+    source = tmp_path / "disposable_cache_fixture.py"
+    source.write_text('VALUE = "old"\n')
+    py_compile.compile(str(source), doraise=True,
+                       invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)
+    source.write_text('VALUE = "new"\n')
+    cache = tmp_path / "fresh-cache"
+    cache.mkdir(mode=0o700)
+    result = subprocess.run(
+        [sys.executable, "-EB", "-X", f"pycache_prefix={cache}", "-c",
+         "import disposable_cache_fixture as fixture; print(fixture.VALUE)"],
+        cwd=tmp_path, env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"},
+        capture_output=True, text=True, check=True,
+    )
+    assert result.stdout == "new\n"
 
 
 def test_fixture_ledger_contract(tmp_path, monkeypatch):
@@ -210,3 +382,95 @@ def test_fixture_ledger_contract(tmp_path, monkeypatch):
                                    "reason": "dependency", "exit_code": None}
     assert (evidence / "fixture.stdout").read_text() == "fixture stdout\n"
     assert (evidence / "fixture.stderr").read_text() == "fixture stderr\n"
+
+
+@pytest.mark.parametrize("case", ["SC8", "SC12", "SC13", "SC14", "SC17"])
+def test_procedure_regression(tmp_path, case):
+    if case in {"SC8", "SC12"}:
+        bundle, receipt, policy, result, commands = synthetic_profile(tmp_path, "fixture")
+    else:
+        bundle, receipt, policy, result, commands = synthetic_isolation(tmp_path)
+    if case == "SC8":
+        result["steps"][1] = {"step": "fixture", "status": "SKIPPED",
+                              "exit_code": None, "reason": "dependency"}
+        result["intended_exit"] = 1
+        commands.pop()
+    elif case == "SC12":
+        spec = json.loads(policy.read_text())["profiles"]["fixture"]["commands"][-1]
+        args = spec["argv"]
+        wrapper = shlex.split(commands[-1]["sanitized_command"])[:-len(commands[-1]["argv"])]
+        wrapper[-1] = str(bundle / "dependent.network")
+        commands.append({**commands[-1], "step": "dependent", "argv": args,
+                         "sanitized_command": shlex.join(wrapper + args)})
+    elif case == "SC13":
+        command = commands[0]
+        original = command["argv"]
+        command["argv"] = original[:4]
+        command["sanitized_command"] = shlex.join(
+            shlex.split(command["sanitized_command"])[:-len(original)] + command["argv"])
+        put(bundle, "isolation.stdout", "=== 33 passed in 1.0s ===\n")
+    elif case == "SC14":
+        put(bundle, "tool.py", "substituted runner")
+        put(bundle, "runner-identity.json", {"tool.py": sha256(bundle / "tool.py")})
+    elif case == "SC17":
+        result["unexpected"] = True
+    finish_synthetic(bundle, receipt, result, commands)
+    with pytest.raises(ValueError):
+        verify_outcome(bundle, receipt, policy, sha256(policy))
+
+
+@pytest.mark.parametrize("case", ["receipt-swap", "policy-substitution", "wrong-profile",
+                                 "wrong-order", "wrong-env", "wrong-cwd", "duplicate-coverage",
+                                 "missing-coverage", "extra-coverage", "missing-stream",
+                                 "bool-exit", "wrong-driver", "nested-field", "invalid-time"])
+def test_strict_procedure(tmp_path, case):
+    bundle, receipt, policy, result, commands = synthetic_isolation(tmp_path)
+    digest = sha256(policy)
+    finish_synthetic(bundle, receipt, result, commands)
+    if case == "receipt-swap":
+        other = tmp_path / "other"
+        other.mkdir(mode=0o700)
+        _, other_receipt, other_policy, other_result, other_commands = synthetic_isolation(other)
+        finish_synthetic(other / "bundle", other_receipt, other_result, other_commands)
+        assert verify_outcome(other / "bundle", other_receipt, other_policy, sha256(other_policy)) == "PASS"
+        receipt = other_receipt
+    elif case == "policy-substitution":
+        replacement = json.loads(policy.read_text())
+        replacement["authority"] = "approved"
+        put(tmp_path, policy.name, replacement)
+    else:
+        text = (bundle / "isolation.stdout").read_text().splitlines()
+        if case == "wrong-profile":
+            result["profile"] = "fixture"
+        elif case == "wrong-order":
+            commands[0]["argv"][-2:] = commands[0]["argv"][-2:][::-1]
+            args = shlex.split(commands[0]["sanitized_command"])
+            commands[0]["sanitized_command"] = shlex.join([*args[:-2], *args[-2:][::-1]])
+        elif case == "wrong-env":
+            commands[0]["sanitized_command"] = commands[0]["sanitized_command"].replace(
+                "HOME=/tmp/", "HOME=/wrong/")
+        elif case == "wrong-cwd":
+            commands[0]["cwd"] += "-bogus"
+        elif case in {"duplicate-coverage", "missing-coverage", "extra-coverage"}:
+            if case == "duplicate-coverage":
+                text[1] = text[0]
+            elif case == "missing-coverage":
+                del text[1]
+            else:
+                text.insert(1, "other.py::test_extra PASSED")
+            put(bundle, "isolation.stdout", "\n".join(text) + "\n")
+        elif case == "missing-stream":
+            (bundle / "isolation.stderr").unlink()
+        elif case == "bool-exit":
+            result["steps"][0]["exit_code"] = False
+        elif case == "wrong-driver":
+            put(receipt, "tool.py", "different driver")
+        elif case == "nested-field":
+            result["disk"]["extra"] = True
+        elif case == "invalid-time":
+            commands[0]["started"] = "invalid"
+        for path in (bundle, receipt):
+            (path / "SHA256SUMS").unlink()
+        finish_synthetic(bundle, receipt, result, commands)
+    with pytest.raises(ValueError):
+        verify_outcome(bundle, receipt, policy, digest)

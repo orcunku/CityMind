@@ -33,12 +33,19 @@ printf "interfaces after transition:\n"
 phase=routes
 for family in -4 -6; do
     routes=$("$ip" "$family" route show table all)
-    printf '%s routes:\n%s\n' "$family" "$routes"
+    if [[ "$family" == -4 ]]; then label=IPv4; else label=IPv6; fi
+    printf '%s routes:\n%s\n' "$label" "$routes"
     [[ ! "$routes" =~ (^|[[:space:]])default([[:space:]]|$) ]]
+    if [[ "$mode" == offline ]]; then
+        [[ -z "$routes" ]]
+    fi
 done
 
 phase=socket-probe
-"$python" -IB - "$mode" <<'PY'
+cache_parent=${TMPDIR:?disposable TMPDIR is required}
+cache=$(/usr/bin/mktemp -d -- "$cache_parent/net-cache.XXXXXXXX")
+trap '/usr/bin/rmdir -- "$cache"' EXIT
+"$python" -IB -X "pycache_prefix=$cache" - "$mode" <<'PY'
 import errno
 import socket
 import sys
@@ -63,6 +70,8 @@ if sys.argv[1] == "loopback":
             print(f"loopback connect verified: {address}")
 PY
 
+/usr/bin/rmdir -- "$cache"
+trap - EXIT
 printf "preflight=PASS\n"
 trap - ERR
 exec 1>&3 2>&4 3>&- 4>&-

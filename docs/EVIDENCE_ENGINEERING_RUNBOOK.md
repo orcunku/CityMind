@@ -4,7 +4,9 @@
 
 The I1 runner wraps approved offline profiles using the existing Python environment. The Project Owner and independent auditor run the same reviewed source separately. Each invocation creates a distinct mode-700 directory under `/workspaces/citymind-reports/evidence/` with mode-600 files. This root is local to the codespace and shares workspace and Docker capacity. It survives ordinary process shutdown and reboot. The Owner controls any separately approved export before codespace deletion. A local manifest authenticates neither the historical source nor the person who ran a gate.
 
-## Running and reviewing a gate
+## Historical R1 invocations
+
+The commands below describe R1 captures. Current R2 tooling requires an external candidate or approved policy and its pinned digest.
 
 From the repository root, use the approved checkpoint, empty index, existing CPython 3.12.3 environment and at least 3 GiB of workspace headroom. The private evidence root must belong to the invoking UID/GID, have mode 0700 and have no POSIX ACL. The parent must also be private. Use a separate invocation and `--context independent` for the independent audit.
 
@@ -43,3 +45,16 @@ The design is accepted for staged implementation with all findings retained. Thi
 | D1-10 | INFORMATIONAL | Verify container smoke DNS and external egress in I5. |
 | D1-11 | INFORMATIONAL | Define and verify reproducibility criteria for installed distributions and artifacts. |
 | D1-12 | INFORMATIONAL | Verify target wheel selection separately from allowed lock hashes. |
+
+## R2 evidence boundaries
+
+Use the accepted checkpoint and preserve the original baseline manifest. Verify the empty staged diff independently of the HEAD tree. Keep the approved procedure policy outside the examined bundle and pin its digest in the invocation. A SHA-256 manifest establishes byte integrity relative to that digest. The same-account replacement threat and time-of-check windows remain.
+
+Synchronize finished files before publishing the terminal manifest, then synchronize the directory and verify the inventory. Synchronization failures block qualification. An abrupt shutdown can leave partial files or metadata, depending on filesystem and storage guarantees. Preserve partial evidence and never reseal an existing bundle.
+
+Linux lifecycle supervision depends on procfs identity, pidfds and child subreaping. An enclosing process can observe its child exit. A receipt writer's future exit requires an external observer. Cleanup depends on a surviving supervisor and functioning host. A host crash or simultaneous loss of the supervisors can leave partial evidence.
+
+
+Use the exact reviewed Owner handoff invocation for the successor. Its enclosing command runs in a newly created network namespace with no external interfaces or routes. Payloads retain their nested preflight checks. The Owner capability preflight is contextual input. The nested transition and lifecycle outcomes still require the one authorized validation sequence.
+
+A single network receipt also retains enclosing observed driver exits, so eight workloads require fifteen directories. The terminal writer records its own intended exit. The invoking Bash observes the actual terminal writer exit and records it in the separate validation exit report. Seven R2 directories are already consumed, including the three failed-attempt directories, leaving fifteen within the cumulative 22-directory and 30 MiB budgets. The Owner recovery validation has 1,620 seconds including cleanup and finalization. Both retained failed-startup roots remain in transient accounting. Use the sealed Owner capability procedure before seeking release of the full validation. It qualifies the selected native or libc pidfd backend inside the actual Owner context without running validation profiles. The enclosing driver checks cumulative evidence and private-state usage after sealing the terminal receipt. The exit reporter checks the shared deadline and the disk reserve after cleanup and report synchronization. Only the four exact verified read-only protection mounts may be excluded from inventory counts.

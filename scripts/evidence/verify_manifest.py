@@ -3,6 +3,7 @@
 
 import argparse
 import hashlib
+import os
 import re
 import stat
 from pathlib import Path
@@ -56,6 +57,43 @@ def verify(directory):
     return len(entries)
 
 
+def sync_directory(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def seal(directory):
+    """Synchronize finished artifacts, then publish the terminal manifest once."""
+    manifest = directory / MANIFEST
+    if manifest.exists() or manifest.is_symlink():
+        raise ValueError("refusing to rewrite a manifest")
+    entries = []
+    for path in sorted(directory.iterdir()):
+        info = path.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                or stat.S_IMODE(info.st_mode) != 0o600):
+            raise ValueError(f"unsafe artifact: {path.name}")
+        with path.open("rb") as stream:
+            os.fsync(stream.fileno())
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        entry = f"{digest}  {path.name}"
+        if ENTRY.fullmatch(entry) is None:
+            raise ValueError(f"invalid artifact name: {path.name}")
+        entries.append(entry)
+    if not entries:
+        raise ValueError("cannot seal an empty bundle")
+    sync_directory(directory.parent)
+    sync_directory(directory)
+    with manifest.open("x", encoding="ascii") as stream:
+        os.fchmod(stream.fileno(), 0o600)
+        stream.write("\n".join(entries) + "\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+    sync_directory(directory)
+    verify(directory)
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)

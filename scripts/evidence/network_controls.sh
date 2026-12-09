@@ -3,9 +3,17 @@ set -eu
 control=$1 helper=$2 python=$3 parent=$4 log=$5 marker=$6
 ip=/usr/sbin/ip
 ns=$(/usr/bin/readlink /proc/self/ns/net)
-[[ "$ns" != "$parent" ]] || exit 98
+if [[ "$ns" == "$parent" ]]; then
+    echo "ISOLATION_TRANSITION_FAILED: namespace matches caller" >&2
+    exit 98
+fi
 state() {
-    "$ip" -o link show && "$ip" -4 route show table all && "$ip" -6 route show table all
+    echo "interfaces:"
+    "$ip" -o link show || return
+    echo "IPv4 routes:"
+    "$ip" -4 route show table all || return
+    echo "IPv6 routes:"
+    "$ip" -6 route show table all
 }
 mode=offline
 payload=(/usr/bin/touch "$marker")
@@ -26,7 +34,7 @@ echo "SETUP_OK $control"
 echo "before"
 state || exit 90
 rc=0
-/bin/bash "$helper" "$mode" "$python" "$parent" "$log" "${payload[@]}" || rc=$?
+TMPDIR=${marker%/*} /bin/bash "$helper" "$mode" "$python" "$parent" "$log" "${payload[@]}" || rc=$?
 echo "after"
 state || exit 90
 exit "$rc"
