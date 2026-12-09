@@ -10,10 +10,7 @@ from dataclasses import dataclass, field
 
 from citymind.llm.errors import LLMConfigurationError
 
-SUPPORTED_PROVIDERS = frozenset({
-    "gemini",
-    "groq",
-})
+SUPPORTED_PROVIDERS = frozenset({"groq"})
 
 @dataclass(frozen=True)
 class LLMConfig:
@@ -103,7 +100,7 @@ def load_llm_config() -> LLMConfig:
     enabled = enabled_value == "true"
 
     provider = os.getenv(
-        "LLM_PROVIDER", "gemini"
+        "LLM_PROVIDER", "groq"
     ).strip().lower()
 
     if provider not in SUPPORTED_PROVIDERS:
@@ -115,14 +112,7 @@ def load_llm_config() -> LLMConfig:
         "LLM_MODEL", ""
     ).strip()
 
-    key_variable = {
-        "gemini": "GEMINI_API_KEY",
-        "groq": "GROQ_API_KEY",
-    }[provider]
-
-    api_key = os.getenv(
-        key_variable, ""
-    ).strip()
+    api_key = os.getenv("GROQ_API_KEY", "").strip()
 
     try:
         timeout_seconds = float(
@@ -157,7 +147,7 @@ def load_llm_config() -> LLMConfig:
 
     if enabled and not api_key:
         raise LLMConfigurationError(
-            f"{key_variable} is required"
+            "GROQ_API_KEY is required"
         )
 
     config = LLMConfig(

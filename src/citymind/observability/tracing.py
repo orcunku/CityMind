@@ -1,6 +1,7 @@
 """Payload-free observability for CITYMIND operations."""
 
 import logging
+from asyncio import CancelledError
 from contextlib import contextmanager
 from time import monotonic
 from uuid import UUID
@@ -14,6 +15,7 @@ from citymind.observability.context import (
     bind_observation,
     get_active_trace_context,
 )
+from citymind.observability.request import active_request_id
 
 
 _LOGGER = logging.getLogger(
@@ -116,6 +118,9 @@ def trace_operation(
             if component == "tool":
                 outcome = "blocked"
 
+        elif isinstance(exc, CancelledError):
+            error_code = "cancelled"
+
         elif isinstance(
             exc, (TimeoutError, LLMTimeoutError)
         ):
@@ -159,6 +164,9 @@ def trace_operation(
 
             safe_metadata["component"] = component
             safe_metadata["outcome"] = outcome
+            request_id = active_request_id.get()
+            if request_id is not None:
+                safe_metadata["request_id"] = request_id
 
             generation_fields = {}
 

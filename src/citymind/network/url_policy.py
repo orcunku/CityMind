@@ -1,7 +1,11 @@
 """Strict outbound URL policy for trusted API providers."""
 
 import re
+import socket
+from dataclasses import dataclass
 from datetime import date
+from ipaddress import IPv6Address, ip_address, ip_network
+from itertools import islice
 from types import MappingProxyType
 from urllib.parse import urlsplit
 
@@ -233,3 +237,104 @@ def resolve_public_addresses(
     ))
 
     return validate_resolved_addresses(addresses)
+
+
+# The bound transport has a stricter policy than the legacy DNS preflight.
+# This deliberately excludes whole special-purpose blocks, including globally
+# routed exceptions within them. It is not a complete registry snapshot.
+_BOUND_EXCLUSIONS = tuple(map(ip_network, (
+    "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8",
+    "168.63.129.16/32", "169.254.0.0/16", "172.16.0.0/12",
+    "192.0.0.0/24", "192.0.2.0/24", "192.31.196.0/24", "192.52.193.0/24",
+    "192.88.99.0/24", "192.168.0.0/16", "192.175.48.0/24",
+    "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24",
+    "224.0.0.0/4", "240.0.0.0/4",
+    "2001::/23", "2001:db8::/32", "2002::/16", "2620:4f:8000::/48", "3fff::/20",
+)))
+_PUBLIC_V6 = ip_network("2000::/3")
+_DNS_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+
+
+@dataclass(frozen=True, slots=True)
+class NumericEndpoint:
+    family: socket.AddressFamily
+    address: str
+    port: int
+
+    @property
+    def sockaddr(self):
+        if self.family == socket.AF_INET6:
+            return self.address, self.port, 0, 0
+        return self.address, self.port
+
+
+@dataclass(frozen=True, slots=True)
+class ApprovedAddressSet:
+    hostname: str
+    port: int
+    endpoints: tuple[NumericEndpoint, ...]
+
+
+def validate_bound_hostname(hostname: str) -> None:
+    if type(hostname) is not str or len(hostname) > 253:
+        raise URLPolicyViolation()
+    labels = hostname.split(".")
+    if (
+        len(labels) < 2
+        or not labels[-1][0:1].isalpha()
+        or any(_DNS_LABEL.fullmatch(label) is None for label in labels)
+    ):
+        raise URLPolicyViolation()
+
+
+def canonical_endpoint(family, sockaddr, port: int) -> NumericEndpoint:
+    if family not in (socket.AF_INET, socket.AF_INET6) or type(sockaddr) is not tuple:
+        raise URLPolicyViolation()
+    parts = 2 if family == socket.AF_INET else 4
+    if len(sockaddr) != parts or any(type(value) is not int or value != 0 for value in sockaddr[2:]):
+        raise URLPolicyViolation()
+    address, actual_port = sockaddr[:2]
+    if type(address) is not str or "%" in address or type(actual_port) is not int or actual_port != port:
+        raise URLPolicyViolation()
+    try:
+        ip = ip_address(address)
+    except ValueError:
+        raise URLPolicyViolation() from None
+    expected_version = 4 if family == socket.AF_INET else 6
+    if ip.version != expected_version:
+        raise URLPolicyViolation()
+    if isinstance(ip, IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+        family = socket.AF_INET
+    return NumericEndpoint(socket.AddressFamily(family), str(ip), port)
+
+
+def approve_bound_addresses(hostname: str, port: int, records) -> ApprovedAddressSet:
+    """Validate all records before returning any destination to the dialer."""
+    validate_bound_hostname(hostname)
+    if type(port) is not int or port != 443:
+        raise URLPolicyViolation()
+    try:
+        records = tuple(islice(records, 65))
+    except TypeError:
+        raise URLPolicyViolation() from None
+    if not 1 <= len(records) <= 64:
+        raise URLPolicyViolation()
+    endpoints = []
+    for record in records:
+        if type(record) is not tuple or len(record) != 5:
+            raise URLPolicyViolation()
+        family, kind, protocol, canonical_name, sockaddr = record
+        if kind != socket.SOCK_STREAM or protocol != socket.IPPROTO_TCP or canonical_name != "":
+            raise URLPolicyViolation()
+        endpoint = canonical_endpoint(family, sockaddr, port)
+        ip = ip_address(endpoint.address)
+        if (
+            not ip.is_global or ip.is_private or ip.is_multicast or ip.is_reserved
+            or ip.is_loopback or ip.is_link_local or ip.is_unspecified
+            or (isinstance(ip, IPv6Address) and (ip.is_site_local or ip not in _PUBLIC_V6))
+            or any(ip in prefix for prefix in _BOUND_EXCLUSIONS)
+        ):
+            raise URLPolicyViolation()
+        endpoints.append(endpoint)
+    return ApprovedAddressSet(hostname, port, tuple(dict.fromkeys(endpoints)))

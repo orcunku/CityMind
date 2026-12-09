@@ -3,7 +3,7 @@ import os
 from datetime import datetime, timezone
 from pathlib import Path
 
-from citymind.network.client import SecureHTTPClient
+from citymind.network.client import SecureHTTPClient, parse_environmental_json
 from dotenv import load_dotenv
 
 
@@ -49,28 +49,18 @@ def fetch_pm25_measurements():
         )
 
         response.raise_for_status()
-        data = response.json()
-
-    # Yanıt kontrolü
-    if not isinstance(data, dict):
-        raise ValueError("Invalid API response")
+        data = parse_environmental_json(response)
 
     measurements = data.get("results")
 
-    if not isinstance(measurements, list):
+    if not isinstance(measurements, list) or len(measurements) > params["limit"] or any(
+        not isinstance(measurement, dict) for measurement in measurements
+    ):
         raise ValueError(
             "Missing measurements list"
         )
 
     print(f"Measurements returned: {len(measurements)}")
-
-    for measurement in measurements:
-        print(
-            "Value:",
-            measurement.get("value"),
-            "| Period:",
-            measurement.get("period"),
-        )
 
     # Kaynak bilgilerini kaydet
     retrieved_at = datetime.now(timezone.utc)

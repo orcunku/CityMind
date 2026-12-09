@@ -27,6 +27,7 @@ from citymind.audit.storage import (
     AuditStorageError,
     create_audit_handler,
 )
+from citymind.observability.request import active_request_id
 
 
 _LOGGER = logging.getLogger("citymind.audit.events")
@@ -100,6 +101,9 @@ def emit_audit_event(
     )
 
     record = event.to_dict()
+    request_id = active_request_id.get()
+    if request_id is not None:
+        record["request_id"] = request_id
 
     record["metadata"] = sanitize_audit_metadata(
         metadata

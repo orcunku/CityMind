@@ -22,7 +22,7 @@ def test_llm_disabled_by_default():
 
 
 def test_default_provider():
-    assert load_llm_config().provider == "gemini"
+    assert load_llm_config().provider == "groq"
 
 
 def test_default_timeout():
@@ -36,7 +36,6 @@ def test_default_token_limit():
 @pytest.mark.parametrize(
     "provider,key_variable",
     [
-        ("gemini", "GEMINI_API_KEY"),
         ("groq", "GROQ_API_KEY"),
     ],
 )
@@ -58,7 +57,7 @@ def test_enabled_provider_configuration(
 
 def test_api_key_hidden_from_repr(monkeypatch):
     monkeypatch.setenv(
-        "GEMINI_API_KEY", "mock-secret"
+        "GROQ_API_KEY", "mock-secret"
     )
 
     assert "mock-secret" not in repr(load_llm_config())
@@ -93,7 +92,7 @@ def test_unsupported_provider(monkeypatch, provider):
 
 def test_enabled_llm_requires_model(monkeypatch):
     monkeypatch.setenv("LLM_ENABLED", "true")
-    monkeypatch.setenv("GEMINI_API_KEY", "mock-secret")
+    monkeypatch.setenv("GROQ_API_KEY", "mock-secret")
 
     with pytest.raises(
         LLMConfigurationError, match="LLM_MODEL"
@@ -104,7 +103,6 @@ def test_enabled_llm_requires_model(monkeypatch):
 @pytest.mark.parametrize(
     "provider,key_variable",
     [
-        ("gemini", "GEMINI_API_KEY"),
         ("groq", "GROQ_API_KEY"),
     ],
 )
@@ -159,14 +157,14 @@ def test_valid_token_limit(monkeypatch, value):
 
 def test_configuration_normalization(monkeypatch):
     monkeypatch.setenv("LLM_ENABLED", " TRUE ")
-    monkeypatch.setenv("LLM_PROVIDER", " GEMINI ")
+    monkeypatch.setenv("LLM_PROVIDER", " GROQ ")
     monkeypatch.setenv("LLM_MODEL", " test-model ")
-    monkeypatch.setenv("GEMINI_API_KEY", " mock-secret ")
+    monkeypatch.setenv("GROQ_API_KEY", " mock-secret ")
 
     config = load_llm_config()
 
     assert config.enabled is True
-    assert config.provider == "gemini"
+    assert config.provider == "groq"
     assert config.model == "test-model"
     assert config.api_key == "mock-secret"
 
@@ -177,3 +175,28 @@ def test_disabled_llm_requires_no_api_key():
     assert config.enabled is False
     assert config.api_key == ""
     assert config.model == ""
+
+
+@pytest.mark.parametrize("enabled", ["true", "false"])
+def test_explicit_gemini_selection_fails_closed(monkeypatch, enabled):
+    monkeypatch.setenv("LLM_ENABLED", enabled)
+    monkeypatch.setenv("LLM_PROVIDER", " Gemini ")
+    monkeypatch.setenv("LLM_MODEL", "gemini-2.5-flash")
+    monkeypatch.setenv("GEMINI_API_KEY", "unused-canary")
+    monkeypatch.setenv("GOOGLE_API_KEY", "unused-google-canary")
+
+    with pytest.raises(LLMConfigurationError, match="Unsupported LLM provider") as exc:
+        load_llm_config()
+    assert "canary" not in repr(exc.value)
+
+
+def test_gemini_credentials_never_supply_groq_key_or_enable_llm(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "unused-canary")
+    monkeypatch.setenv("GOOGLE_API_KEY", "unused-google-canary")
+    config = load_llm_config()
+    assert config.provider == "groq" and not config.enabled and not config.api_key
+
+    monkeypatch.setenv("LLM_ENABLED", "true")
+    monkeypatch.setenv("LLM_MODEL", "openai/gpt-oss-120b")
+    with pytest.raises(LLMConfigurationError, match="GROQ_API_KEY"):
+        load_llm_config()

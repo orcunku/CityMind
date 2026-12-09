@@ -12,14 +12,14 @@ from citymind.llm.config import (
     validate_llm_config,
 )
 from citymind.llm.errors import LLMConfigurationError
-from citymind.llm.gemini_provider import GeminiProvider
+from citymind.llm.groq_provider import GroqProvider
 
 
 @pytest.fixture
 def config():
     return LLMConfig(
         enabled=True,
-        provider="gemini",
+        provider="groq",
         model="mock-model",
         api_key="mock-secret-key",
     )
@@ -87,11 +87,11 @@ def test_invalid_config_prevents_client_creation(
     )
 
     with patch(
-        "citymind.llm.gemini_provider.genai.Client"
+        "citymind.llm.groq_provider.groq.Groq"
     ) as client:
 
         with pytest.raises(LLMConfigurationError):
-            GeminiProvider(invalid_config)
+            GroqProvider(invalid_config)
 
         client.assert_not_called()
 
@@ -142,13 +142,17 @@ def test_supported_provider_configuration(
         config, provider=provider
     )
 
-    assert validate_llm_config(valid_config) is None
+    if provider == "groq":
+        assert validate_llm_config(valid_config) is None
+    else:
+        with pytest.raises(LLMConfigurationError, match="Unsupported LLM provider"):
+            validate_llm_config(valid_config)
 
 
 def test_disabled_configuration_without_credentials():
     config = LLMConfig(
         enabled=False,
-        provider="gemini",
+        provider="groq",
         model="",
         api_key="",
     )
@@ -156,26 +160,11 @@ def test_disabled_configuration_without_credentials():
     assert validate_llm_config(config) is None
 
     with patch(
-        "citymind.llm.gemini_provider.genai.Client"
+        "citymind.llm.groq_provider.groq.Groq"
     ) as client:
 
         with pytest.raises(LLMConfigurationError):
-            GeminiProvider(config)
-
-        client.assert_not_called()
-
-
-def test_groq_config_cannot_initialize_gemini(config):
-    groq_config = replace(
-        config, provider="groq"
-    )
-
-    with patch(
-        "citymind.llm.gemini_provider.genai.Client"
-    ) as client:
-
-        with pytest.raises(LLMConfigurationError):
-            GeminiProvider(groq_config)
+            GroqProvider(config)
 
         client.assert_not_called()
 

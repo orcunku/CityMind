@@ -1,13 +1,8 @@
 """Sanitized API error responses."""
 
-import logging
-
 from fastapi import Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-
-
-logger = logging.getLogger("citymind.api")
 
 
 async def validation_error_handler(
@@ -31,8 +26,6 @@ async def internal_error_handler(
     request: Request,
     exc: Exception,
 ):
-
-    logger.error("Unhandled API operation failure")
 
     return JSONResponse(
         status_code=500,

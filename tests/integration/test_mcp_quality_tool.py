@@ -1,7 +1,7 @@
 import json
-import os
 import sys
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
@@ -15,19 +15,20 @@ def anyio_backend():
 
 
 @pytest.mark.anyio
-async def test_mcp_measurement_quality_tool():
+async def test_mcp_measurement_quality_tool(tmp_path):
     """
     Verify that the measurement quality tool
     can be discovered and called through MCP.
     """
 
-    env = os.environ.copy()
-    env["PYTHONPATH"] = os.path.abspath("src")
-
     server_params = StdioServerParameters(
         command=sys.executable,
-        args=["-m", "citymind.mcp.server"],
-        env=env,
+        args=["-B", "-m", "citymind.mcp.server"],
+        env={
+            "PYTHONPATH": str(Path(__file__).resolve().parents[2] / "src"),
+            "PYTHON_DOTENV_DISABLED": "1",
+            "TMPDIR": str(tmp_path),
+        },
     )
 
     async with stdio_client(server_params) as (

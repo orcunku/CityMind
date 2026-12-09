@@ -1,5 +1,8 @@
 """Secure Groq LLM provider."""
 
+import logging
+from time import monotonic
+
 from citymind.runtime.context import get_active_budget
 from citymind.runtime import RuntimeLimitExceeded
 
@@ -11,6 +14,8 @@ from citymind.llm.usage import (
 )
 
 from citymind.network.transport import (
+    GROQ_BASE_URL,
+    GROQ_DEADLINE,
     create_secure_groq_http_client,
 )
 
@@ -42,12 +47,13 @@ class GroqProvider:
 
         try:
             http_client = create_secure_groq_http_client(
-                config.timeout_seconds
+                config.timeout_seconds, model=config.model, api_key=config.api_key,
+                max_output_tokens=config.max_output_tokens,
             )
 
             self._client = groq.Groq(
                 api_key=config.api_key,
-                base_url="https://api.groq.com",
+                base_url=GROQ_BASE_URL,
                 timeout=config.timeout_seconds,
                 max_retries=0,
                 http_client=http_client,
@@ -154,7 +160,14 @@ class GroqProvider:
             "content": prompt,
         })
 
+        deadline = monotonic() + self._config.timeout_seconds
+        token = GROQ_DEADLINE.set(deadline)
         try:
+            if any(logging.getLogger(name).isEnabledFor(logging.DEBUG) for name in (
+                "groq._base_client", "groq._response",
+            )):
+                raise LLMConnectionError("Groq diagnostic logging is unsafe")
+
             budget = get_active_budget()
             client = self._client
 
@@ -195,12 +208,19 @@ class GroqProvider:
             raise LLMConnectionError(
                 "Groq API request failed"
             ) from None
-        except RuntimeLimitExceeded:
+        except (RuntimeLimitExceeded, LLMConnectionError):
             raise
+        except groq.APIConnectionError as exc:
+            if isinstance(exc.__cause__, RuntimeLimitExceeded):
+                raise exc.__cause__ from None
+            raise LLMConnectionError("Unable to complete Groq request") from None
         except Exception:
             raise LLMConnectionError(
                 "Unable to complete Groq request"
             ) from None
+
+        finally:
+            GROQ_DEADLINE.reset(token)
 
         try:
             choices = response.choices
@@ -253,6 +273,11 @@ class GroqProvider:
         from citymind.llm.usage_context import (
             record_generation_usage,
         )
+
+        if budget is not None:
+            budget.ensure_active()
+        if monotonic() >= deadline:
+            raise LLMTimeoutError("Groq request timed out")
 
         record_generation_usage(
             provider="groq",

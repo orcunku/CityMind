@@ -29,7 +29,7 @@ from citymind.ingestion.vienna_municipality import (
     _fetch_vienna_once,
 )
 
-from citymind.network.client import SecureHTTPClient
+from citymind.runtime.context import get_active_budget
 
 from citymind.runtime.config import RuntimeLimits
 
@@ -139,22 +139,20 @@ def verify():
             ),
         )
 
-    def client_factory(*args, **kwargs):
+    def client_factory(policy, limits, *, total_timeout, charge_tool_call, **_):
+        def dispatch(request):
+            budget = get_active_budget()
+            if charge_tool_call and budget is not None:
+                budget.consume_tool_call()
+            return handler(request)
 
-        client = SecureHTTPClient(
-            *args,
-            **kwargs,
-        )
-
-        client._client.close()
-
-        client._client = httpx.Client(
-            transport=httpx.MockTransport(handler),
+        return httpx.Client(
+            transport=httpx.MockTransport(dispatch),
+            timeout=total_timeout,
+            headers={"Accept-Encoding": "identity"},
             follow_redirects=False,
             trust_env=False,
         )
-
-        return client
 
     with tempfile.TemporaryDirectory(
         prefix="citymind-vienna-verification-"
@@ -188,16 +186,10 @@ def verify():
                     ),
                     patch(
                         "citymind.network.client."
-                        "resolve_public_addresses",
-                        return_value=("8.8.8.8",),
-                    ),
-                    patch(
-                        "citymind.network.client."
                         "acquire_request_slot",
                     ),
                     patch(
-                        "citymind.ingestion.vienna_municipality."
-                        "SecureHTTPClient",
+                        "citymind.network.client.make_bound_client",
                         side_effect=client_factory,
                     ),
                 ):

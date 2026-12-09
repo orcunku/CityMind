@@ -108,6 +108,7 @@ def wait_before_retry(
     *,
     retry_after: str | None = None,
     policy: RetryPolicy = DEFAULT_RETRY_POLICY,
+    deadline_at: float | None = None,
 ) -> float:
     """Wait within local and workflow runtime limits."""
 
@@ -121,14 +122,15 @@ def wait_before_retry(
         retry_after=retry_after,
         policy=policy,
     )
+    deadline = time.monotonic() + delay
+    if deadline_at is not None and deadline >= deadline_at:
+        raise RetryDelayExceeded()
 
     if budget is not None:
         if delay >= budget.remaining_seconds():
             raise RetryDelayExceeded()
 
         budget.consume_retry()
-
-    deadline = time.monotonic() + delay
 
     while True:
         if budget is not None:

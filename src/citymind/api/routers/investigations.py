@@ -26,6 +26,7 @@ from citymind.investigation.repository import (
 from citymind.runtime.context import ensure_active, operation_scope
 from citymind.runtime.errors import RuntimeLimitExceeded
 from citymind.runtime.sqlite import SQLiteCommitUncertain
+from citymind.observability.request import active_request_id
 
 
 router = APIRouter(
@@ -111,7 +112,10 @@ def _safe_stop_history_receipt(result: object) -> dict[str, str]:
         else:
             raise
 
-        _logger.warning("Investigation history write unavailable (%s)", reason)
+        _logger.warning(
+            "Investigation history write unavailable (%s)", reason,
+            extra={"request_id": active_request_id.get()},
+        )
         return {"history_status": "unavailable"}
 
     if history_id != str(record.investigation_id):
@@ -170,7 +174,10 @@ def _project_keyed(incident_id, path):
     except RuntimeLimitExceeded:
         raise
     except Exception:
-        _logger.warning("Investigation projection unavailable")
+        _logger.warning(
+            "Investigation projection unavailable",
+            extra={"request_id": active_request_id.get()},
+        )
 
 
 def _run_keyed(measurement, key):
@@ -204,6 +211,7 @@ def _run_keyed(measurement, key):
     "",
     dependencies=[Depends(require_operator)],
     operation_id="run_investigation_api_v1_investigations_post",
+    summary="Run Investigation",
     responses={
         400: {"description": "Invalid Idempotency-Key header"},
         409: {"description": "Idempotency conflict or investigation in progress"},

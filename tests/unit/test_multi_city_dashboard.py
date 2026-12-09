@@ -213,10 +213,19 @@ def test_dashboard_no_operational_permissions(demo):
         assert result[key] is False
 
 
-def test_streamlit_catalog_render():
-    from streamlit.testing.v1 import AppTest
+@pytest.fixture(scope="module")
+def streamlit_app_test():
+    from streamlit.testing.v1 import app_test
 
-    app = AppTest.from_string(
+    try:
+        yield app_test.AppTest
+    finally:
+        # AppTest owns a shared directory for scripts created by from_string.
+        app_test.TMP_DIR.cleanup()
+
+
+def test_streamlit_catalog_render(streamlit_app_test):
+    app = streamlit_app_test.from_string(
         "from citymind.dashboard.views.multi_city "
         "import render\nrender()"
     ).run(timeout=30)
@@ -231,15 +240,13 @@ def test_streamlit_catalog_render():
     assert "Barcelona" in titles
 
 
-def test_streamlit_demo_disabled(monkeypatch):
-    from streamlit.testing.v1 import AppTest
-
+def test_streamlit_demo_disabled(monkeypatch, streamlit_app_test):
     monkeypatch.delenv(
         "CITYMIND_OFFLINE_DEMO",
         raising=False,
     )
 
-    app = AppTest.from_file(
+    app = streamlit_app_test.from_file(
         str(
             Path(__file__).resolve().parents[2]
             / "src/citymind/dashboard/demo_app.py"
@@ -254,10 +261,8 @@ def test_streamlit_demo_disabled(monkeypatch):
     assert len(app.button) == 0
 
 
-def test_streamlit_admin_interaction():
-    from streamlit.testing.v1 import AppTest
-
-    app = AppTest.from_string(
+def test_streamlit_admin_interaction(streamlit_app_test):
+    app = streamlit_app_test.from_string(
         "from citymind.dashboard.views.multi_city "
         "import render_demo\nrender_demo()"
     ).run(timeout=30)

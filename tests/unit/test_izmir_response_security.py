@@ -1,6 +1,8 @@
 import httpx
 import pytest
 
+from environmental_wire_support import install_wire, public_records
+
 from citymind.network.client import (
     SecureHTTPClient,
     IZMIR_MAX_RESPONSE_BYTES,
@@ -36,7 +38,7 @@ class MockResponseStream(httpx.SyncByteStream):
 
 
 @pytest.fixture
-def make_client():
+def make_client(monkeypatch):
 
     clients = []
 
@@ -54,13 +56,7 @@ def make_client():
             )
 
         client = SecureHTTPClient("izmir_municipality")
-        client._client.close()
-
-        client._client = httpx.Client(
-            transport=httpx.MockTransport(handler),
-            trust_env=False,
-            follow_redirects=False,
-        )
+        install_wire(monkeypatch, handler)
 
         clients.append(client)
         return client, stream
@@ -180,10 +176,14 @@ def test_error_body_not_consumed(make_client, status):
         status=status,
     )
 
-    response = client._get_bounded_izmir_response(
-        URL, 20
-    )
+    if status == 301:
+        with pytest.raises(NetworkRequestFailed):
+            client._get_bounded_izmir_response(URL, 20)
+        assert stream.read_count == 0
+        assert stream.closed
+        return
 
+    response = client._get_bounded_izmir_response(URL, 20)
     assert response.status_code == status
     assert response.content == b""
     assert stream.closed
@@ -235,18 +235,12 @@ def test_public_client_never_retries(
     )
 
     monkeypatch.setattr(
-        "citymind.network.client.resolve_public_addresses",
-        lambda provider, url: ("8.8.8.8",),
+        "citymind.network.bound_transport._system_addresses",
+        lambda hostname, port: public_records(),
     )
 
     with SecureHTTPClient("izmir_municipality") as client:
-        client._client.close()
-
-        client._client = httpx.Client(
-            transport=httpx.MockTransport(handler),
-            trust_env=False,
-            follow_redirects=False,
-        )
+        install_wire(monkeypatch, handler)
 
         with pytest.raises(
             expected_error or RetryExhausted
@@ -265,8 +259,8 @@ def test_public_client_response_limit(
     )
 
     monkeypatch.setattr(
-        "citymind.network.client.resolve_public_addresses",
-        lambda provider, url: ("8.8.8.8",),
+        "citymind.network.bound_transport._system_addresses",
+        lambda hostname, port: public_records(),
     )
 
     client, stream = make_client(b"x" * (LIMIT + 1))
@@ -286,8 +280,8 @@ def test_public_client_valid_response(
     )
 
     monkeypatch.setattr(
-        "citymind.network.client.resolve_public_addresses",
-        lambda provider, url: ("8.8.8.8",),
+        "citymind.network.bound_transport._system_addresses",
+        lambda hostname, port: public_records(),
     )
 
     client, stream = make_client(
@@ -309,12 +303,19 @@ def test_public_client_valid_response(
 def test_untrusted_error_headers_removed(
     make_client, status
 ):
+    malformed, malformed_stream = make_client(
+        b"must not be read",
+        headers={"Content-Length": "999999999", "Transfer-Encoding": "chunked"},
+        status=status,
+    )
+    with pytest.raises(NetworkRequestFailed):
+        malformed._get_bounded_izmir_response(URL, 20)
+    assert malformed_stream.read_count == 0 and malformed_stream.closed
+
     client, stream = make_client(
         b"untrusted error body",
         headers={
             "Content-Encoding": "gzip",
-            "Content-Length": "999999999",
-            "Transfer-Encoding": "chunked",
             "Location": "https://example.com/",
             "Set-Cookie": "untrusted=value",
             "Retry-After": "60",
@@ -322,10 +323,14 @@ def test_untrusted_error_headers_removed(
         status=status,
     )
 
-    response = client._get_bounded_izmir_response(
-        URL, 20
-    )
+    if status == 301:
+        with pytest.raises(NetworkRequestFailed):
+            client._get_bounded_izmir_response(URL, 20)
+        assert stream.read_count == 0
+        assert stream.closed
+        return
 
+    response = client._get_bounded_izmir_response(URL, 20)
     assert response.status_code == status
     assert response.content == b""
 
@@ -338,7 +343,7 @@ def test_untrusted_error_headers_removed(
         "content-length"
     ) in (None, "0")
 
-    assert response.headers["retry-after"] == "60"
+    assert "retry-after" not in response.headers
 
     assert stream.read_count == 0
     assert stream.closed
@@ -356,10 +361,14 @@ def test_error_stream_never_iterated(
         status=status,
     )
 
-    response = client._get_bounded_izmir_response(
-        URL, 20
-    )
+    if status == 301:
+        with pytest.raises(NetworkRequestFailed):
+            client._get_bounded_izmir_response(URL, 20)
+        assert stream.read_count == 0
+        assert stream.closed
+        return
 
+    response = client._get_bounded_izmir_response(URL, 20)
     assert response.status_code == status
     assert response.content == b""
 

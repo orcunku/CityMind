@@ -153,6 +153,13 @@ def _schema(role):
         if incident
         else ("investigations", "investigation_id", "investigation_id")
     )
+    new_identity = f"{ref}=NEW.{pk}"
+    if not incident:
+        # A REPLACE can also evict a history row through its integer rowid.
+        new_identity += (
+            " OR investigation_id=(SELECT investigation_id FROM investigations "
+            "WHERE sequence=NEW.sequence)"
+        )
     return (
         INCIDENT_SCHEMA if incident else HISTORY_SCHEMA,
         MANIFEST,
@@ -179,13 +186,13 @@ def _schema(role):
         *(
             f"CREATE TRIGGER {proof}_native_{action.lower()} BEFORE {action} ON {native} "
             f"WHEN EXISTS (SELECT 1 FROM {proof} WHERE {ref}=OLD.{pk}"
-            + (f" OR {ref}=NEW.{pk}" if action == "UPDATE" else "")
+            + (f" OR {new_identity}" if action == "UPDATE" else "")
             + ") "
             "BEGIN SELECT RAISE(ABORT, 'Immutable keyed result'); END"
             for action in ("UPDATE", "DELETE")
         ),
         f"CREATE TRIGGER {proof}_native_insert BEFORE INSERT ON {native} "
-        f"WHEN EXISTS (SELECT 1 FROM {proof} WHERE {ref}=NEW.{pk}) "
+        f"WHEN EXISTS (SELECT 1 FROM {proof} WHERE {new_identity}) "
         "BEGIN SELECT RAISE(ABORT, 'Immutable keyed result'); END",
     )
 

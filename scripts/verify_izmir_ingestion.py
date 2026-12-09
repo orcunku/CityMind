@@ -24,7 +24,7 @@ from citymind.ingestion.izmir_pipeline import (
 from citymind.ingestion.izmir_municipality import (
     build_source_url,
 )
-from citymind.network.client import SecureHTTPClient
+from citymind.runtime.context import get_active_budget
 from citymind.runtime.config import RuntimeLimits
 from citymind.runtime.context import (
     active_runtime,
@@ -282,30 +282,28 @@ def offline_ingestion(requested_date):
             ),
         )
 
-    def create_mock_client(*args, **kwargs):
-        client = SecureHTTPClient(*args, **kwargs)
+    def create_mock_client(policy, limits, *, total_timeout, charge_tool_call, **_):
+        def dispatch(request):
+            budget = get_active_budget()
+            if charge_tool_call and budget is not None:
+                budget.consume_tool_call()
+            return handler(request)
 
-        client._client.close()
-
-        client._client = httpx.Client(
-            transport=httpx.MockTransport(handler),
+        return httpx.Client(
+            transport=httpx.MockTransport(dispatch),
+            timeout=total_timeout,
+            headers={"Accept-Encoding": "identity"},
             follow_redirects=False,
             trust_env=False,
         )
 
-        return client
-
     with (
-        patch(
-            "citymind.network.client.resolve_public_addresses",
-            return_value=("8.8.8.8",),
-        ),
         patch(
             "citymind.network.client.acquire_request_slot",
             return_value=None,
         ),
         patch(
-            "citymind.ingestion.izmir_municipality.SecureHTTPClient",
+            "citymind.network.client.make_bound_client",
             side_effect=create_mock_client,
         ),
     ):

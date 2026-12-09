@@ -1,6 +1,7 @@
 """Shared audit lifecycle instrumentation."""
 
 import inspect
+from asyncio import CancelledError
 
 from contextlib import contextmanager
 from functools import wraps
@@ -116,11 +117,12 @@ def _audit_scope(
                 )
 
         else:
-            details["error_code"] = (
-                "timeout"
-                if isinstance(exc, TimeoutError)
-                else "operation_failed"
-            )
+            if isinstance(exc, CancelledError):
+                details["error_code"] = "cancelled"
+            elif isinstance(exc, TimeoutError):
+                details["error_code"] = "timeout"
+            else:
+                details["error_code"] = "operation_failed"
 
             record_audit_event(
                 failed_event,

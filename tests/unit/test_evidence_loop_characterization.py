@@ -28,8 +28,8 @@ from citymind.memory import indexer, semantic_indexer, semantic_store
 from citymind.memory.database import get_incident
 from citymind.network.client import SecureHTTPClient
 from citymind.runtime import budget, graph as runtime_graph
+from citymind.runtime import context as runtime_context
 from citymind.runtime.config import RuntimeLimits
-from citymind.runtime.context import get_active_budget
 from citymind.runtime.errors import (
     AgentStepLimitExceeded,
     RuntimeDeadlineExceeded,
@@ -135,15 +135,16 @@ def populated_cache(cache, weather_document, history_document):
 
 @pytest.fixture
 def runtime_trace(monkeypatch):
-    create_context = runtime_graph.create_runtime_context
+    create_context = runtime_context.create_runtime_context
     contexts = []
 
-    def record_context(limits):
+    def record_context(limits=None):
         context = create_context(limits)
         contexts.append(context)
         return context
 
     collect = Mock(wraps=controller.collect_evidence)
+    monkeypatch.setattr(runtime_context, "create_runtime_context", record_context)
     monkeypatch.setattr(runtime_graph, "create_runtime_context", record_context)
     monkeypatch.setattr(controller, "collect_evidence", collect)
     return contexts, collect
@@ -152,6 +153,7 @@ def runtime_trace(monkeypatch):
 def assert_usage(trace, *, steps, tools, sources=SOURCES, error=None):
     contexts, collect = trace
     (context,) = contexts
+    assert runtime_context.active_runtime.get() is None
     snapshot = context.budget.snapshot()
     assert snapshot["agent_steps"] == steps
     assert snapshot["tool_calls"] == tools
@@ -860,12 +862,14 @@ def api_measurement(monkeypatch):
 
 
 @pytest.fixture
-def history_save(monkeypatch):
-    def save_after_runtime(record):
-        assert get_active_budget() is None
+def history_save(monkeypatch, runtime_trace):
+    def save_within_runtime(record):
+        contexts, _ = runtime_trace
+        (context,) = contexts
+        assert runtime_context.active_runtime.get() is context
         return repository.save_investigation(record)
 
-    save = Mock(wraps=save_after_runtime)
+    save = Mock(wraps=save_within_runtime)
     monkeypatch.setattr(investigations, "save_investigation", save)
     return save
 
@@ -1280,7 +1284,9 @@ def test_api_history_boundary_accepts_configured_graph_safe_stops(
     workflow = graph.build_citymind_graph(
         enable_replanning=True, raw_directory=populated_cache, investigation_limits=limits,
     )
-    result = workflow.invoke({"measurement": measurement()})
+    with runtime_context.operation_scope():
+        result = workflow.invoke({"measurement": measurement()})
+        receipt = investigations._safe_stop_history_receipt(result)
 
     assert result["decision"] == "insufficient_evidence"
     assert result["investigation_stop_reason"] == stop_reason
@@ -1295,8 +1301,6 @@ def test_api_history_boundary_accepts_configured_graph_safe_stops(
     assert [(item["source"], item["kind"]) for item in evidence] == [
         ("Open-Meteo", "modeled_weather"), ("OpenAQ", "historical_measurements"),
     ][:len(sources)]
-
-    receipt = investigations._safe_stop_history_receipt(result)
 
     history_save.assert_called_once()
     assert receipt["history_status"] == "saved"

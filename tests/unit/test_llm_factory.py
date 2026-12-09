@@ -40,10 +40,13 @@ def test_select_correct_provider(
     path = f"citymind.llm.{provider}_provider.{class_name}"
 
     with patch(path) as constructor:
-        result = create_llm_provider(selected)
-
-        constructor.assert_called_once_with(selected)
-        assert result is constructor.return_value
+        if provider == "gemini":
+            with pytest.raises(LLMConfigurationError, match="Unsupported LLM provider"):
+                create_llm_provider(selected)
+            constructor.assert_not_called()
+        else:
+            assert create_llm_provider(selected) is constructor.return_value
+            constructor.assert_called_once_with(selected)
 
 
 @pytest.mark.parametrize(
@@ -96,23 +99,10 @@ def test_no_automatic_fallback(config):
             gemini.assert_not_called()
 
 
-@pytest.fixture(params=["groq", "gemini"])
-def lifecycle_provider(config, request):
-    provider = request.param
-
-    if provider == "groq":
-        model = "openai/gpt-oss-120b"
-        path = "citymind.llm.groq_provider.groq.Groq"
-    else:
-        model = "gemini-3.1-flash-lite"
-        path = "citymind.llm.gemini_provider.genai.Client"
-
-    selected = replace(
-        config, provider=provider, model=model
-    )
-
-    with patch(path) as constructor:
-        instance = create_llm_provider(selected)
+@pytest.fixture(params=["groq"])
+def lifecycle_provider(config):
+    with patch("citymind.llm.groq_provider.groq.Groq") as constructor:
+        instance = create_llm_provider(config)
         yield instance, constructor.return_value
 
 

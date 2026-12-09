@@ -1,6 +1,6 @@
 import os
 
-from citymind.network.client import SecureHTTPClient
+from citymind.network.client import SecureHTTPClient, parse_environmental_json
 from dotenv import load_dotenv
 
 
@@ -41,38 +41,16 @@ def discover_izmir_stations():
         )
 
         response.raise_for_status()
-        data = response.json()
-
-    if not isinstance(data, dict):
-        raise ValueError("Invalid OpenAQ response")
+        data = parse_environmental_json(response)
 
     stations = data.get("results")
 
-    if not isinstance(stations, list):
+    if not isinstance(stations, list) or len(stations) > params["limit"] or any(
+        not isinstance(station, dict) for station in stations
+    ):
         raise ValueError("Missing station results")
 
     print(f"Stations returned: {len(stations)}")
-
-    for station in stations:
-        station_id = station.get("id")
-        name = station.get("name")
-        last = station.get("datetimeLast")
-
-        print(f"\nStation ID: {station_id}")
-        print(f"Name: {name}")
-        print(f"Last data: {last}")
-
-        sensors = station.get("sensors") or []
-
-        for sensor in sensors:
-            parameter = sensor.get("parameter") or {}
-
-            print(
-                "  Pollutant:",
-                parameter.get("name"),
-                "| Unit:",
-                parameter.get("units"),
-            )
 
     if not stations:
         print(

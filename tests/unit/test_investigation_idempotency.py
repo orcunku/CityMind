@@ -938,6 +938,12 @@ def test_native_update_replace_protects_new_identity(
             conn.execute(
                 f"UPDATE OR REPLACE {native} SET {pk}=? WHERE {pk}=?", (linked, target)
             )
+        with pytest.raises(sqlite3.IntegrityError, match="Immutable keyed result"):
+            conn.execute(
+                f"INSERT OR REPLACE INTO {native} ({pk},{names}) "
+                f"SELECT ?,{names} FROM {native} WHERE {pk}=?",
+                (linked, target),
+            )
         assert {row[0] for row in conn.execute(f"SELECT {pk} FROM {native}")} == {
             linked,
             target,
@@ -946,6 +952,92 @@ def test_native_update_replace_protects_new_identity(
         assert ledger.execute_keyed(
             pair, KEY, FINGERPRINT, lambda: pytest.fail("unexpected graph")
         ) == (body, True)
+
+
+@pytest.mark.parametrize("foreign_keys", [0, 1])
+@pytest.mark.parametrize("identity", ["sequence", "rowid", "_rowid_", "oid"])
+@pytest.mark.parametrize("action", ["insert", "update"])
+def test_history_replace_protects_linked_sequence(
+    pair, fixed_clock, foreign_keys, identity, action
+):
+    with operation_scope():
+        body, replayed = ledger.execute_keyed(
+            pair, KEY, FINGERPRINT, lambda: _plan("history")
+        )
+    assert not replayed
+    with closing(sqlite3.connect(pair["history"].path)) as conn, conn:
+        conn.execute(f"PRAGMA foreign_keys={foreign_keys}")
+        assert conn.execute("PRAGMA foreign_keys").fetchone() == (foreign_keys,)
+        linked, = conn.execute("SELECT * FROM investigations").fetchall()
+        proof, = conn.execute("SELECT * FROM investigation_history_proofs_v1").fetchall()
+        columns = ",".join(
+            row[1]
+            for row in conn.execute("PRAGMA table_info(investigations)")
+            if row[1] not in {"sequence", "investigation_id"}
+        )
+        other = str(uuid4())
+        conn.execute(
+            f"INSERT INTO investigations (investigation_id,{columns}) "
+            f"SELECT ?,{columns} FROM investigations WHERE sequence=?",
+            (other, linked[0]),
+        )
+        conn.execute(
+            f"UPDATE investigations SET {identity}=? WHERE investigation_id=?",
+            (linked[0] + 10, other),
+        )
+        rows = conn.execute("SELECT * FROM investigations ORDER BY sequence").fetchall()
+        assert [row[0] for row in rows] == [linked[0], linked[0] + 10]
+        with pytest.raises(sqlite3.IntegrityError, match="Immutable keyed result") as exc:
+            if action == "insert":
+                conn.execute(
+                    f"INSERT OR REPLACE INTO investigations ({identity},investigation_id,{columns}) "
+                    f"SELECT ?,?,{columns} FROM investigations WHERE investigation_id=?",
+                    (linked[0], str(uuid4()), other),
+                )
+            else:
+                conn.execute(
+                    f"UPDATE OR REPLACE investigations SET {identity}=? WHERE investigation_id=?",
+                    (linked[0], other),
+                )
+        assert exc.value.sqlite_errorcode == sqlite3.SQLITE_CONSTRAINT_TRIGGER
+        assert conn.execute("SELECT * FROM investigations ORDER BY sequence").fetchall() == rows
+        assert conn.execute("SELECT * FROM investigation_history_proofs_v1").fetchall() == [proof]
+    with operation_scope():
+        assert ledger.execute_keyed(
+            pair, KEY, FINGERPRINT, lambda: pytest.fail("unexpected graph")
+        ) == (body, True)
+
+
+def test_r1_history_trigger_shape_fails_closed_without_rewriting_pair(pair, fixed_clock):
+    incident, history = pair["incident"], pair["history"]
+    with operation_scope():
+        ledger.execute_keyed(pair, KEY, FINGERPRINT, lambda: _plan("history"))
+    assert migration.open_store_pair(incident.path, history.path, incident.pair_id) == pair
+    with closing(sqlite3.connect(history.path)) as conn, conn:
+        for action in ("insert", "update"):
+            name = f"investigation_history_proofs_v1_native_{action}"
+            original, = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE name=?", (name,)
+            ).fetchone()
+            old = original.replace(
+                " OR investigation_id=(SELECT investigation_id FROM investigations "
+                "WHERE sequence=NEW.sequence)",
+                "",
+            )
+            assert old != original
+            conn.execute(f"DROP TRIGGER {name}")
+            conn.execute(old)
+    before = [store.path.read_bytes() for store in (incident, history)]
+    with pytest.raises(migration.StoreUnavailable, match="Unsupported idempotency schema"):
+        migration.open_store_pair(incident.path, history.path, incident.pair_id)
+    with pytest.raises(migration.StoreUnavailable, match="Unsupported idempotency schema"):
+        with history.connect():
+            pytest.fail("old schema opened")
+    with pytest.raises(migration.StoreUnavailable, match="Unsupported idempotency schema"):
+        migration.provision_store_pair(
+            incident.path, history.path, incident.pair_id, incident.store_id, history.store_id
+        )
+    assert [store.path.read_bytes() for store in (incident, history)] == before
 
 
 @pytest.mark.parametrize("role", ["incident", "history"])

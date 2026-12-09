@@ -82,20 +82,13 @@ def test_network_access_denied_before_dns():
             return_value=True,
         ),
         patch(
-            "citymind.network.client.resolve_public_addresses"
+            "citymind.network.bound_transport._system_addresses"
         ) as dns,
         patch(
             "citymind.network.client.acquire_request_slot"
         ) as slot,
         SecureHTTPClient(PROVIDER_ID) as client,
-        patch.object(
-            client._client,
-            "get",
-        ) as get,
-        patch.object(
-            client._client,
-            "stream",
-        ) as stream,
+        patch("citymind.network.client.make_bound_client") as factory,
     ):
 
         with pytest.raises(URLPolicyViolation):
@@ -103,18 +96,14 @@ def test_network_access_denied_before_dns():
 
         dns.assert_not_called()
         slot.assert_not_called()
-        get.assert_not_called()
-        stream.assert_not_called()
+        factory.assert_not_called()
 
 
 def test_private_response_method_denied_before_transport():
 
     with SecureHTTPClient(PROVIDER_ID) as client:
 
-        with patch.object(
-            client._client,
-            "stream",
-        ) as stream:
+        with patch("citymind.network.client.make_bound_client") as stream:
 
             with pytest.raises(URLPolicyViolation):
                 client._get_bounded_municipal_response(

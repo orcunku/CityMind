@@ -7,6 +7,8 @@ from urllib.parse import parse_qs, urlsplit
 import httpx
 import pytest
 
+from environmental_wire_support import install_wire, public_records
+
 from citymind.audit.metadata import sanitize_audit_metadata
 
 from citymind.network.access import require_provider_access
@@ -154,13 +156,13 @@ def test_access_denied_before_dns_or_transport():
             return_value=True,
         ),
         patch(
-            "citymind.network.client.resolve_public_addresses"
+            "citymind.network.bound_transport._system_addresses"
         ) as dns,
         patch(
             "citymind.network.client.acquire_request_slot"
         ) as slot,
         SecureHTTPClient(PROVIDER_ID) as client,
-        patch.object(client._client, "stream") as stream,
+        patch("citymind.network.client.make_bound_client") as stream,
     ):
 
         with pytest.raises(URLPolicyViolation):
@@ -175,9 +177,7 @@ def test_private_transport_access_blocked():
 
     with SecureHTTPClient(PROVIDER_ID) as client:
 
-        with patch.object(
-            client._client, "stream"
-        ) as stream:
+        with patch("citymind.network.client.make_bound_client") as stream:
 
             with pytest.raises(URLPolicyViolation):
                 client._get_bounded_municipal_response(
@@ -227,7 +227,7 @@ def test_audit_provider_metadata():
 
 
 @pytest.fixture
-def mock_client():
+def mock_client(monkeypatch):
 
     calls = []
 
@@ -240,8 +240,8 @@ def mock_client():
             "citymind.network.client.require_provider_access"
         ),
         patch(
-            "citymind.network.client.resolve_public_addresses",
-            return_value=("8.8.8.8",),
+            "citymind.network.bound_transport._system_addresses",
+            return_value=public_records(),
         ) as dns,
         patch(
             "citymind.network.client.acquire_request_slot"
@@ -264,13 +264,7 @@ def mock_client():
 
                 return factory(request)
 
-            client._client.close()
-
-            client._client = httpx.Client(
-                transport=httpx.MockTransport(handler),
-                trust_env=False,
-                follow_redirects=False,
-            )
+            install_wire(monkeypatch, handler, resolve=False)
 
             return client, calls, dns, slot
 

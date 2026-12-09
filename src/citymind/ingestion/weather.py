@@ -2,9 +2,10 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
-from citymind.network.client import SecureHTTPClient
+from citymind.network.client import SecureHTTPClient, parse_environmental_json
 
 from citymind.ingestion.schemas import WeatherMeasurement
+from pydantic import ValidationError
 
 
 API_URL = "https://api.open-meteo.com/v1/forecast"
@@ -30,11 +31,7 @@ def fetch_izmir_weather():
     with SecureHTTPClient("open_meteo", timeout=20.0) as client:
         response = client.get(API_URL, params=params)
         response.raise_for_status()
-        data = response.json()
-
-    # 3. API yanıtının yapısını kontrol et
-    if not isinstance(data, dict):
-        raise ValueError("Invalid API response")
+        data = parse_environmental_json(response)
 
     current = data.get("current")
 
@@ -56,14 +53,17 @@ def fetch_izmir_weather():
             )
 
     # 5. Pydantic ile veri doğrulama
-    validated = WeatherMeasurement.model_validate(
-        {
-            "time": current["time"],
-            "temperature_2m": current["temperature_2m"],
-            "relative_humidity_2m": current["relative_humidity_2m"],
-            "wind_speed_10m": current["wind_speed_10m"],
-        }
-    )
+    try:
+        validated = WeatherMeasurement.model_validate(
+            {
+                "time": current["time"],
+                "temperature_2m": current["temperature_2m"],
+                "relative_humidity_2m": current["relative_humidity_2m"],
+                "wind_speed_10m": current["wind_speed_10m"],
+            }
+        )
+    except ValidationError:
+        raise ValueError("Invalid weather measurement") from None
 
     print("Weather data validation successful!")
 
@@ -110,14 +110,6 @@ def fetch_izmir_weather():
 
     print("Weather data successfully fetched!")
     print(f"Saved to: {output_file}")
-
-    print(
-        json.dumps(
-            current,
-            indent=2,
-            ensure_ascii=False,
-        )
-    )
 
     return record
 

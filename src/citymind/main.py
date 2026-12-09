@@ -1,9 +1,10 @@
-from fastapi import FastAPI
 from dotenv import load_dotenv
+
+from citymind.api.correlation import CorrelatedFastAPI
 
 load_dotenv(override=False)
 
-app = FastAPI(
+app = CorrelatedFastAPI(
     title="CityMind API",
     description="Autonomous Smart City Intelligence Agent",
     version="0.1.0",

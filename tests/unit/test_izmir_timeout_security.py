@@ -3,6 +3,8 @@
 import httpx
 import pytest
 
+from environmental_wire_support import install_wire
+
 from citymind.network.client import SecureHTTPClient
 from citymind.network.errors import (
     NetworkRequestFailed,
@@ -28,11 +30,6 @@ def mock_network(monkeypatch):
         lambda provider: slots.append(provider),
     )
 
-    monkeypatch.setattr(
-        "citymind.network.client.resolve_public_addresses",
-        lambda provider, url: ("8.8.8.8",),
-    )
-
     def forbidden_retry(*args, **kwargs):
         pytest.fail("Retry waiting must never occur")
 
@@ -44,14 +41,16 @@ def mock_network(monkeypatch):
     return slots
 
 
-def install_transport(client, handler):
-    client._client.close()
+def install_transport(monkeypatch, handler):
+    def factory(policy, limits, *, total_timeout, **_):
+        return httpx.Client(
+            transport=httpx.MockTransport(handler),
+            timeout=total_timeout,
+            trust_env=False,
+            follow_redirects=False,
+        )
 
-    client._client = httpx.Client(
-        transport=httpx.MockTransport(handler),
-        trust_env=False,
-        follow_redirects=False,
-    )
+    monkeypatch.setattr("citymind.network.client.make_bound_client", factory)
 
 
 @pytest.mark.parametrize(
@@ -67,7 +66,7 @@ def install_transport(client, handler):
     ],
 )
 def test_transport_failure_never_retries(
-    mock_network,
+    mock_network, monkeypatch,
     exception_type,
     expected_error,
 ):
@@ -82,7 +81,7 @@ def test_transport_failure_never_retries(
         )
 
     with SecureHTTPClient(PROVIDER) as client:
-        install_transport(client, handler)
+        install_transport(monkeypatch, handler)
 
         with pytest.raises(expected_error):
             client.get(URL)
@@ -96,7 +95,7 @@ def test_transport_failure_never_retries(
     [429, 503],
 )
 def test_retry_after_never_triggers_retry(
-    mock_network, status
+    mock_network, monkeypatch, status
 ):
     calls = []
 
@@ -110,7 +109,7 @@ def test_retry_after_never_triggers_retry(
         )
 
     with SecureHTTPClient(PROVIDER) as client:
-        install_transport(client, handler)
+        install_transport(monkeypatch, handler)
 
         with pytest.raises(RetryExhausted):
             client.get(URL)
@@ -124,7 +123,7 @@ def test_retry_after_never_triggers_retry(
     [301, 302, 303, 307, 308],
 )
 def test_redirect_never_followed(
-    mock_network, status
+    mock_network, monkeypatch, status
 ):
     calls = []
 
@@ -140,7 +139,7 @@ def test_redirect_never_followed(
         )
 
     with SecureHTTPClient(PROVIDER) as client:
-        install_transport(client, handler)
+        install_wire(monkeypatch, handler)
 
         with pytest.raises(NetworkRequestFailed):
             client.get(URL)
@@ -150,7 +149,7 @@ def test_redirect_never_followed(
     assert mock_network == [PROVIDER]
 
 
-def test_configured_timeout_forwarded(mock_network):
+def test_configured_timeout_forwarded(mock_network, monkeypatch):
     calls = []
 
     def handler(request):
@@ -175,7 +174,7 @@ def test_configured_timeout_forwarded(mock_network):
         PROVIDER,
         timeout=7.0,
     ) as client:
-        install_transport(client, handler)
+        install_transport(monkeypatch, handler)
 
         response = client.get(URL)
 

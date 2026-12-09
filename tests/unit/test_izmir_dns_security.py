@@ -5,6 +5,8 @@ import socket
 import httpx
 import pytest
 
+from environmental_wire_support import install_wire
+
 from citymind.network.client import SecureHTTPClient
 from citymind.network.errors import URLPolicyViolation
 from citymind.network.url_policy import (
@@ -188,13 +190,7 @@ def test_private_dns_blocks_http_transport(
     )
 
     with SecureHTTPClient(PROVIDER) as client:
-        client._client.close()
-
-        client._client = httpx.Client(
-            transport=httpx.MockTransport(handler),
-            follow_redirects=False,
-            trust_env=False,
-        )
+        install_wire(monkeypatch, handler, resolve=False)
 
         with pytest.raises(URLPolicyViolation):
             client.get(URL)

@@ -66,6 +66,7 @@ ALLOWED_VALUES = MappingProxyType({
         "response_limit_exceeded",
         "rate_limit_exceeded",
         "timeout",
+        "cancelled",
         "invalid_input",
         "invalid_output",
         "operation_failed",

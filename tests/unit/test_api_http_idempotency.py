@@ -240,6 +240,11 @@ def test_authentication_and_rotation_over_asgi(
     assert replay.status_code == 200
     assert replay.content == first.content
     assert replay.headers["idempotency-replayed"] == "true"
+    first_request = first.headers["x-request-id"]
+    replay_request = replay.headers["x-request-id"]
+    assert first_request != replay_request
+    assert first_request.encode() not in first.content
+    assert replay_request.encode() not in replay.content
 
 
 def test_projection_failure_and_authority_guards(keyed_pair, monkeypatch):
@@ -401,6 +406,7 @@ def test_investigation_openapi_legacy_contract(api_http_app):
     schema = api_http_app.openapi()
     post = schema["paths"][INVESTIGATIONS]["post"]
     assert post["operationId"] == "run_investigation_api_v1_investigations_post"
+    assert post["summary"] == "Run Investigation"
     (header,) = [
         item for item in post["parameters"] if item["name"] == "Idempotency-Key"
     ]

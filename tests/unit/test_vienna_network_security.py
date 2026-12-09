@@ -5,6 +5,8 @@ from unittest.mock import patch
 import httpx
 import pytest
 
+from environmental_wire_support import install_wire, public_records
+
 from citymind.audit.metadata import (
     sanitize_audit_metadata,
 )
@@ -112,7 +114,7 @@ def test_request_overrides_rejected(kwargs):
             return_value=True,
         ),
         patch(
-            "citymind.network.client.resolve_public_addresses",
+            "citymind.network.bound_transport._system_addresses",
         ) as dns,
         patch(
             "citymind.network.client.acquire_request_slot",
@@ -127,14 +129,14 @@ def test_request_overrides_rejected(kwargs):
 
 
 @pytest.fixture
-def mock_client():
+def mock_client(monkeypatch):
     with patch(
         "citymind.network.client.require_provider_access"
     ):
-        yield from _mock_client()
+        yield from _mock_client(monkeypatch)
 
 
-def _mock_client():
+def _mock_client(monkeypatch):
     calls = []
 
     with (
@@ -143,8 +145,8 @@ def _mock_client():
             return_value=True,
         ),
         patch(
-            "citymind.network.client.resolve_public_addresses",
-            return_value=("8.8.8.8",),
+            "citymind.network.bound_transport._system_addresses",
+            return_value=public_records(),
         ),
         patch(
             "citymind.network.client.acquire_request_slot",
@@ -164,13 +166,7 @@ def _mock_client():
 
                 return factory(request)
 
-            client._client.close()
-
-            client._client = httpx.Client(
-                transport=httpx.MockTransport(handler),
-                follow_redirects=False,
-                trust_env=False,
-            )
+            install_wire(monkeypatch, handler, resolve=False)
 
             return client, calls
 

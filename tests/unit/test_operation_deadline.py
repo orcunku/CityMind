@@ -1,6 +1,7 @@
 """Cooperative operation deadlines across the trusted HTTP and SQLite boundaries."""
 
 import asyncio
+import gc
 import sqlite3
 from contextlib import closing
 from threading import Event
@@ -419,6 +420,7 @@ def test_selector_queued_cancellation_revokes_late_start(monkeypatch):
 
     retained = []
     worker_scheduled = None
+    owner_task = None
 
     async def enqueue(function):
         retained.append(function)
@@ -433,14 +435,16 @@ def test_selector_queued_cancellation_revokes_late_start(monkeypatch):
     monkeypatch.setattr(tool, "dispatch_advisory_tool", forbidden)
 
     async def shut_down():
-        nonlocal worker_scheduled
+        nonlocal owner_task, worker_scheduled
         worker_scheduled = asyncio.Event()
-        asyncio.create_task(tool.run_advisory_tool({}, object()))
+        owner_task = asyncio.create_task(tool.run_advisory_tool({}, object()))
         await worker_scheduled.wait()
         assert (await tool.run_advisory_tool({}, object()))["tool_reason"] == "selection_failed"
+        gc.collect()
         # asyncio.run shuts down and cancels both the owner and queued task.
 
     asyncio.run(shut_down())
+    assert owner_task is not None and owner_task.cancelled()
     assert retained[0]() is None  # The old queued callback cannot take ownership back.
     assert tool._selector_slot.acquire(blocking=False)
     tool._selector_slot.release()

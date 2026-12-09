@@ -3,9 +3,9 @@ from datetime import date, datetime, timedelta, timezone
 import httpx
 import pytest
 
-from citymind.network import client as network_client
+from environmental_wire_support import install_wire
 
-from citymind.ingestion import izmir_municipality
+from citymind.network import client as network_client
 
 from citymind.ingestion.izmir_municipality import (
     IzmirDataError,
@@ -49,16 +49,6 @@ def mock_http(monkeypatch):
         lambda provider: None,
     )
 
-    monkeypatch.setattr(
-        network_client,
-        "resolve_public_addresses",
-        lambda provider, url: ("8.8.8.8",),
-    )
-
-    original_client = (
-        network_client.SecureHTTPClient
-    )
-
     def install(response_factory):
 
         def handler(request):
@@ -84,30 +74,7 @@ def mock_http(monkeypatch):
                 request=request,
             )
 
-        def create_client(*args, **kwargs):
-
-            client = original_client(
-                *args,
-                **kwargs,
-            )
-
-            client._client.close()
-
-            client._client = httpx.Client(
-                transport=httpx.MockTransport(
-                    handler
-                ),
-                follow_redirects=False,
-                trust_env=False,
-            )
-
-            return client
-
-        monkeypatch.setattr(
-            izmir_municipality,
-            "SecureHTTPClient",
-            create_client,
-        )
+        install_wire(monkeypatch, handler)
 
         return requests
 
