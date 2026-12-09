@@ -138,3 +138,39 @@ D1 design findings remain open. R1 implementation status is pending independent 
 The first independent I1 audit capture and receipt (`p04b3-i1-audit.NUs6I4Cy` and `p04b3-i1-audit-receipt.HGi5oFbC`) remain REJECTED. The failed capture had unsafe modes and its benchmark checker crashed. The retry produced three additional runner bundles beyond the original approved count (`p04b3-i1-fixture.p1vewqkx`, `p04b3-i1-isolation.jctqhdy1` and `p04b3-i1-benchmark.5wym2ewg`). The Owner authorized recording the deviation. Historical authorization is unchanged.
 
 V9-03 remains OPEN, V10A remains PARTIAL, ENG-013 and Package 04 remain OPEN, RISK-001 remains active, and production deployment is NOT APPROVED.
+
+## P04B.3 I1 R1 final audit findings carried into R2
+
+The final R1 independent audit recorded G7 as PASS and its verdict as REMEDIATION_REQUIRED. I1 technical acceptance remains blocked.
+
+| Finding | Retained disposition |
+|---|---|
+| R1-N01 | MEDIUM, confirmed. The verifier accepted SC12, SC13, SC14 and SC17. Targeted remediation and independent verification are required. |
+| R1-N02 | LOW, open. Original A13 remediation driver, exits and transcripts remain missing. |
+| R1-N03 | LOW, open. Stale bytecode isolation is R2 scope. Broader interpreter and dependency provenance belongs to I2/I3. |
+| R1-N04 | LOW, confirmed. I3 orphaned the runner and left an unsealed receipt. I4 orphaned the payload and left disposable state. |
+| R1-N05 | INFO, open. The R1 `index_tree` field recorded the HEAD tree. |
+| R1-N06 | INFO, open. R1 omitted synchronization of some payload streams, snapshots and directory entries. |
+| R1-N07 | INFO, open. Historical directory ACL residuals remain. |
+| R1-N08 | INFO, open. Fixture suite has synthetic coverage. R1 independently measured live interruption. |
+| R1-N09 | Definitions supplied and used by the auditor. Formal Technical Lead closure is pending. |
+| R1-N10 | INFO, open. Record historical authorization deviations without retroactive approval. |
+| R1-N11 | INFO, open. R1 network route labels and exit 98 classification were incomplete. |
+| R1-N12 | INFO, open. Preserve the historical scratch manifest without changing permissions. |
+| R1-N13 | INFO, open. R1 receipts attested runner exits. The auditor observed the runner directly only in I3. |
+| R1-N14 | INFO, open. `p04b3-i1-r1-independent-isolation-receipt.xumwsnc9` and `p04b3-i1-r1-independent-isolation.tmw4qexe` are unsealed, nonqualifying interruption artifacts. |
+| R1-N15 | INFO, open. SC8 accepted an unjustified dependency skip as ordinary FAIL. |
+| R1-N16 | INFO, open. The I1 auditor's route predicate was over-broad. N3 still required an actual default route in the helper log. The auditor corrected the predicate and a pytest identity-prefix defect before freezing the R1 final checker. |
+| RO-01 | Preliminary scratchpad `r1-expected.sha256` was auditor-created and remains outside qualifying evidence. |
+| RO-02 | The recovery harness plan file was outside the authorized validation artifacts. |
+| A13 | R1 independently verified remediation with historical evidence gaps R1-N02 and R1-N07. Formal disposition remains pending. |
+
+The initial I1 audit request was narrower than the executed harness, which launched fresh workloads. The initial capture and receipt remain rejected. The qualifying retry created three extra runner bundles, a separate historical authorization deviation. The Owner authorized recording the deviations. Historical authorization is unchanged.
+
+Older P04B.2 report permissions observed as 0666 remain pending separate hygiene authorization. The Owner's R2 environment diagnostic at 0666 and repository/report directory modes of 0777 were also observed and preserved.
+
+| Finding | Disposition |
+|---|---|
+| R2 operational resource limits | OPEN for P04C. The Owner accepted sampled operational resource enforcement for R2. Hard aggregate quota enforcement is deferred. This does not change the R2 byte, directory, disk-reserve or time limits. |
+
+The R2 Owner compatibility attempt exited 1 before dispatch because the designated Python lacks native `os.pidfd_open` and `signal.pidfd_send_signal`. The two prior exit reports and both retained state roots are preserved. A second manual invocation exited 1 without a traceback. This was an execution deviation. Existing exit-report rejection is suspected and unconfirmed. The libc compatibility path requires Owner-context qualification before full validation.

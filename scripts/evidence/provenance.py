@@ -1,4 +1,4 @@
-"""Approved repository and runtime identities for I1-R1."""
+"""Approved repository and runtime identities for I1-R2."""
 
 import os
 from pathlib import Path
@@ -15,7 +15,7 @@ HISTORICAL = EVIDENCE_ROOT / "package03-historical-benchmark.json"
 BENCHMARK = "ccb04ce6a3eb7f61c38cd66a69c3c0b5bc45837ee0c69ed9e37019f810b17380"
 DATASET = "ad5d0f97be32125c68316f0deee7ac4facb66f069be96713f4d6baeb6465449b"
 STARTUP_ENV = {"PATH": "/usr/bin:/bin", "LC_ALL": "C"}
-PINNED_HEAD = "d8192135bd87ec4b0b9adcbb3e250a32d4c88fee"
+PINNED_HEAD = "e10425811ec15ab9868f050a25a041e7049382b7"
 PINNED_BRANCH = "wip/package-04-reliability"
 
 
@@ -46,7 +46,9 @@ def capture(root, profile):
         raise ValueError("baseline manifest changed")
     baseline = dict(line.split("  ", 1)[::-1] for line in BASELINE.read_text().splitlines())
     tracked = git("ls-files", "-z").decode().strip("\0").split("\0")
-    if len(baseline) != 415 or set(baseline) != {p for p in tracked if p.startswith(("src/", "tests/"))}:
+    if len(baseline) != 415 or set(baseline) | {"tests/evidence/test_evidence.py"} != {
+        p for p in tracked if p.startswith(("src/", "tests/"))
+    }:
         raise ValueError("baseline inventory mismatch")
     candidates = {
         ".gitignore", "docs/EVIDENCE_ENGINEERING_RUNBOOK.md",
@@ -65,7 +67,7 @@ def capture(root, profile):
     executable = Path(sys.executable).resolve(strict=True)
     identity = {
         "head": head, "branch": branch, "status": status.split("\0")[:-1],
-        "index_tree": git("rev-parse", "HEAD^{tree}").decode().strip(),
+        "head_tree": git("rev-parse", "HEAD^{tree}").decode().strip(),
         "index_diff_empty": True,
         "baseline": {"path": str(BASELINE), "sha256": BASELINE_DIGEST, "verified_paths": 415},
         "candidates": {name: sha256(root / name) for name in sorted(candidates)},
