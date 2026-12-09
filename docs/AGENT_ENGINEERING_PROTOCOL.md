@@ -58,3 +58,11 @@ During execution, capture the planned records and record actual results. After e
 ## Applying this protocol
 
 The Project Owner should reference `docs/AGENT_ENGINEERING_PROTOCOL.md` in each future Codex and Claude Code task prompt and require the agent to read it, follow the applicable evidence steps and deliver the Markdown report. State the task-specific scope, approvals and exceptions in that prompt. Adoption depends on those session instructions and the Owner's review.
+
+## Markdown Report Delivery Protocol
+
+Specify the exact absolute report path under `/workspaces/CityMind/.local-reports/` before execution. Use Markdown, save with mode 0600, and verify the saved content and metadata. Claude Code saves preliminary and final independent audit reports separately. Preserve prior reports and evidence.
+
+Include the actual line count, SHA-256, permissions and verdict in the delivery footer along with the required reporting fields above. If plan mode prevents writing, report `REPORT_BLOCKED_BY_PLAN_MODE` and name the required path. Explicitly record missing evidence, actual blockers and unexecuted checks. Fabricated results and silent report omission are prohibited.
+
+End assignments with an explicit end-of-assignment marker. Verify receipt through that marker before executing. Stop on a truncated assignment and identify the missing marker.

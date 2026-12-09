@@ -40,3 +40,6 @@ logs/
 
 # Local security audit records
 /data/audit/
+
+# Private agent reports
+/.local-reports/

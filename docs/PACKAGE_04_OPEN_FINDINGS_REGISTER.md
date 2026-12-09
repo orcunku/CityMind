@@ -86,3 +86,55 @@ All ten findings are non-blocking for I4. V9-01, V9-02 and V9-03 require remedia
 - **Reachability and impact.** The 46 cases exercise deterministic replay. Live model quality, semantic retrieval quality and production security remain outside this evidence.
 - **Existing mitigations.** Type-enforced fixtures, pinned dataset, output validator and the historical digest constrain replay claims.
 - **Remediation and acceptance criteria.** No I4 remediation is required. Package 05 must define evaluation governance, approve any live evaluation, and record its scope, measures and evidence before using it to support live quality claims.
+
+
+## P04B.3 D1 and I1 retained findings
+
+D1 design findings remain open. R1 implementation status is pending independent verification. Cross-references identify shared defects and are not additional unique findings.
+
+| ID | Severity | Follow-up | Status |
+|---|---|---|---|
+| D1-01 | MEDIUM | Owner-approved compiler and tooling trust decision before I2. | OPEN |
+| D1-02 | MEDIUM | Align interpreter and build parity before I3 acceptance. | OPEN |
+| D1-03 | MEDIUM | Close the 122-identity CI selection gap before I5 acceptance. | OPEN |
+| D1-04 | LOW | Verify Gemini-related distribution absence and legitimate Google namespace imports in I2/I3. | OPEN |
+| D1-05 | LOW | Inventory undeclared evaluation dependencies and route evaluation egress through approved policy. | OPEN |
+| D1-06 | INFORMATIONAL | Account for the mandatory ChromaDB closure and retain RISK-001. | OPEN |
+| D1-07 | LOW | Budget the shared workspace, Docker and evidence device before serialized builds. | OPEN |
+| D1-08 | LOW | Preserve original evidence, restrict local evidence permissions and document codespace-local durability. | OPEN |
+| D1-09 | LOW | Approve security workflow scope and release-gate policy before I4. | OPEN |
+| D1-10 | INFORMATIONAL | Verify container smoke DNS and external egress in I5. | OPEN |
+| D1-11 | INFORMATIONAL | Define and verify reproducibility criteria for installed distributions and artifacts. | OPEN |
+| D1-12 | INFORMATIONAL | Verify target wheel selection separately from allowed lock hashes. | OPEN |
+
+| ID | Finding or cross-reference | R1 status |
+|---|---|---|
+| I1-TL-01 | Truncated original assignment. Delivery protocol now requires a final marker. | IMPLEMENTED_PENDING_INDEPENDENT_VERIFICATION |
+| I1-TL-02 | Outer invocation exit, tracked in A02. | See A02 |
+| I1-TL-03 | Positive loopback transcript. | Pending R1 network verification |
+| I1-TL-04 | Negative network controls, related to A04 and A14–A16. | Pending R1 network verification |
+| I1-TL-05 | Central D1 registration. | IMPLEMENTED_PENDING_INDEPENDENT_VERIFICATION |
+| I1-TL-06 | Fixture coverage, related to A05 and A08. | IMPLEMENTED_PENDING_INDEPENDENT_VERIFICATION |
+| I1-TL-07 | Fixture identity, tracked in A01. | See A01 |
+| A01 | Sealed run provenance and pre/post identities. | IMPLEMENTED_PENDING_INDEPENDENT_VERIFICATION |
+| A02 | Sealed outcome and external process receipt. | IMPLEMENTED_PENDING_INDEPENDENT_VERIFICATION |
+| A03 | Snapshot execution integrity. Trusted-account and TOCTOU limits remain. | IMPLEMENTED_PENDING_INDEPENDENT_VERIFICATION |
+| A04 | Preflight, launch and payload phase. | IMPLEMENTED_PENDING_INDEPENDENT_VERIFICATION |
+| A05 | Fixture identity accounting. V9-01 baseline remains open. | IMPLEMENTED_PENDING_INDEPENDENT_VERIFICATION |
+| A06 | Allowlisted runner startup and payload environment. | IMPLEMENTED_PENDING_INDEPENDENT_VERIFICATION |
+| A07 | Namespace distinct from caller, with possible inode reuse. | IMPLEMENTED_PENDING_INDEPENDENT_VERIFICATION |
+| A08 | Interruption classification and ledger durability. | IMPLEMENTED_PENDING_INDEPENDENT_VERIFICATION |
+| A09 | Producer and validator use the same module. | OPEN design limitation |
+| A10 | Outcome verification separate from byte verification. | IMPLEMENTED_PENDING_INDEPENDENT_VERIFICATION |
+| A11 | Worktree permissions and trusted-account boundary. | OPEN threat-model limitation |
+| A12 | Historical originals lack capture time/tool identity. | OPEN historical limitation |
+| A13 | Evidence root and historical permissions, related to D1-08. | IMPLEMENTED_PENDING_INDEPENDENT_VERIFICATION |
+| A14 | Helper rejection diagnostics. | IMPLEMENTED_PENDING_INDEPENDENT_VERIFICATION |
+| A15 | Network state before and after transition. | IMPLEMENTED_PENDING_INDEPENDENT_VERIFICATION |
+| A16 | Offline loopback route removal. | IMPLEMENTED_PENDING_INDEPENDENT_VERIFICATION |
+| A17 | Invocation context and profile provenance. | IMPLEMENTED_PENDING_INDEPENDENT_VERIFICATION |
+| I1-R1-TL-01 | Historical mode-0756 directories `p04b2-d0.S8c1VUPz`, `p04b2-i1.n71nLOml` and `p04b2-i2.GoXf5ots`. Related to D1-08 and A13. | OPEN for Owner review |
+
+The first independent I1 audit capture and receipt (`p04b3-i1-audit.NUs6I4Cy` and `p04b3-i1-audit-receipt.HGi5oFbC`) remain REJECTED. The failed capture had unsafe modes and its benchmark checker crashed. The retry produced three additional runner bundles beyond the original approved count (`p04b3-i1-fixture.p1vewqkx`, `p04b3-i1-isolation.jctqhdy1` and `p04b3-i1-benchmark.5wym2ewg`). The Owner authorized recording the deviation. Historical authorization is unchanged.
+
+V9-03 remains OPEN, V10A remains PARTIAL, ENG-013 and Package 04 remain OPEN, RISK-001 remains active, and production deployment is NOT APPROVED.
