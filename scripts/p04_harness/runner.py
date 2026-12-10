@@ -142,11 +142,14 @@ def init(args, doc, baseline, kernel):
     argv, variables = workload(baseline, args.phase)
     if doc["purpose"] == "qualification":
         case = decode(Path("/phase-control.json").read_bytes())["synthetic"]
-        entry = "test_contract.py" if case == "Q9" else "synthetic.py"
-        argv = [str(baseline.PYTHON), "-ISB", str(HERE / entry)]
-        if case == "Q9":
-            argv.append("-v")
-            variables["CITYMIND_CONTRACT_AUTOLOAD"] = "1"
+        if case in {"Q3", "Q4-collection", "Q4"}:
+            argv[-1] = str(STATE / "work/deadline_fixture.py")
+        else:
+            entry = "test_contract.py" if case == "Q9" else "synthetic.py"
+            argv = [str(baseline.PYTHON), "-ISB", str(HERE / entry)]
+            if case == "Q9":
+                argv.append("-v")
+                variables["CITYMIND_CONTRACT_AUTOLOAD"] = "1"
     child = subprocess.Popen(argv, cwd=STATE / "work", env=variables, stdin=subprocess.DEVNULL,
                              preexec_fn=kernel.drop_worker_authority, close_fds=True)
     poll = select.poll()
@@ -286,7 +289,10 @@ def received_identity(channel):
 def pidfd_dead(fd):
     poll = select.poll()
     poll.register(fd, select.POLLIN)
-    return bool(poll.poll(0))
+    events = poll.poll(0)
+    require(not any(mask & (select.POLLNVAL | select.POLLERR) for _, mask in events),
+            "invalid process wait handle")
+    return any(mask & select.POLLIN for _, mask in events)
 
 
 def publish(path, raw):
@@ -355,9 +361,97 @@ def capture_network_evidence(scratch):
     return raw
 
 
-def run_phase(args, doc, baseline, kernel, phase, scratch_root, output, storage, order, case=None):
+class PhaseFailure(RuntimeError):
+    def __init__(self, classification):
+        super().__init__(classification)
+        self.classification = classification
+        self.record = None
+
+
+def require_phase_active(now, deadline, phase, observer_ready=False):
+    if observer_ready:
+        raise PhaseFailure("OBSERVER_LOST")
+    if now >= deadline:
+        raise PhaseFailure(f"{phase.upper()}_TIMEOUT")
+
+
+def teardown_phase(launcher, init_fd, descendants, deadline):
+    result = {"init_terminated": None, "launcher_reaped": False,
+              "launcher_exit": None, "descendants_terminated": None,
+              "init_sigkill_sent": False, "launcher_kill_requested": False}
+    end = min(deadline, time.monotonic() + 2)
+    if init_fd is not None and not pidfd_dead(init_fd):
+        try:
+            signal.pidfd_send_signal(init_fd, signal.SIGKILL)
+            result["init_sigkill_sent"] = True
+        except ProcessLookupError:
+            pass
+    if launcher.poll() is None:
+        launcher.kill()
+        result["launcher_kill_requested"] = True
+    try:
+        result["launcher_exit"] = launcher.wait(timeout=max(0, end - time.monotonic()))
+        result["launcher_reaped"] = True
+    except subprocess.TimeoutExpired:
+        pass
+    if init_fd is not None:
+        poller = select.poll()
+        poller.register(init_fd, select.POLLIN)
+        poller.poll(max(0, int((end - time.monotonic()) * 1000)))
+        result["init_terminated"] = pidfd_dead(init_fd)
+    if descendants:
+        result["descendants_terminated"] = all(pidfd_dead(fd) for fd in descendants.values())
+    return result
+
+
+def arm_death_probe(channel, launcher, init_pid, init_fd, descendants, permitted):
+    require(init_fd is not None and not pidfd_dead(init_fd) and launcher.poll() is None,
+            "cannot arm death probe with stale process identity")
+    guardian_fd = os.pidfd_open(os.getpid())
+    try:
+        launcher_fd = os.pidfd_open(launcher.pid)
+        try:
+            handles = array("i", [init_fd, launcher_fd, guardian_fd, *descendants.values()])
+            members = [init_pid, launcher.pid, os.getpid(), *descendants]
+            require(len(set(members)) == len(members), "ambiguous death probe process identity")
+            channel.sendmsg([encode({"members": members, "startup_permitted": permitted})],
+                            [(socket.SOL_SOCKET, socket.SCM_RIGHTS, handles)])
+        finally:
+            os.close(launcher_fd)
+    finally:
+        os.close(guardian_fd)
+
+
+def receive_death_probe(channel):
+    data, ancillary, flags, _ = channel.recvmsg(
+        8192, socket.CMSG_SPACE(256 * array("i").itemsize), socket.MSG_CMSG_CLOEXEC)
+    handles = array("i")
+    try:
+        for level, kind, value in ancillary:
+            require((level, kind) == (socket.SOL_SOCKET, socket.SCM_RIGHTS),
+                    "unexpected death probe control message")
+            handles.frombytes(value)
+        require(data and not flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC),
+                "incomplete death probe handoff")
+        record = decode(data)
+        members = record["members"]
+        require(type(record["startup_permitted"]) is bool and len(handles) == len(members)
+                and len(handles) >= 3 and len(set(members)) == len(members),
+                "invalid death probe handle count")
+        for pid, fd in zip(members, handles, strict=True):
+            info = Path(f"/proc/self/fdinfo/{fd}").read_text().splitlines()
+            require(type(pid) is int and pid > 0 and f"Pid:\t{pid}" in info and not pidfd_dead(fd),
+                    "invalid, stale or mismatched death probe handle")
+        return record, list(handles)
+    except BaseException:
+        for fd in handles:
+            os.close(fd)
+        raise
+
+
+def run_phase(args, doc, baseline, kernel, phase, scratch_root, output, storage, order, case=None, arm=None, synthetic_configuration=None):
     start = time.monotonic()
-    case_seconds = 4 if case in {"Q3", "Q4"} else 12
+    case_seconds = 4 if case in {"Q3", "Q4", "Q4-collection"} else 12
     deadline = min(start + (case_seconds if case else PHASE_SECONDS[phase]), args.deadline - 3)
     phase_deadline = deadline
     require(start < deadline, "no time available for a new phase")
@@ -373,8 +467,27 @@ def run_phase(args, doc, baseline, kernel, phase, scratch_root, output, storage,
     for name in ("work", "home", "tmp", "cache"):
         (private_state / name).mkdir()
     (private_state / "work/evidence_plugin.py").symlink_to(HERE / "evidence_plugin.py")
-    if case:
-        content = {"synthetic": case}
+    if case in {"Q3", "Q4-collection", "Q4"}:
+        target = STATE / "work/deadline_fixture.py"
+        fixture = private_state / "work/deadline_fixture.py"
+        fixture.write_text(
+            "from pathlib import Path\nimport time\n"
+            f"state = Path({str(STATE)!r})\n"
+            "def test_deadline():\n"
+            "    (state / 'execution-started').touch()\n"
+            "    time.sleep(20)\n"
+            + ("(state / 'collection-started').touch()\ntime.sleep(20)\n" if case == "Q3" else ""),
+            encoding="utf-8",
+        )
+        content = {"synthetic": case, "phase": phase, "file": str(target),
+                   "canonical_file": str(target), "inventory": [f"{target}::test_deadline"],
+                   "ledger": str(STATE / "ledger.json"), "order": order}
+        if phase == "collection":
+            content["discover_configuration"] = True
+        else:
+            content["configuration"] = synthetic_configuration
+    elif case:
+        content = {"synthetic": case, "phase": phase}
     else:
         content = {**doc["phases"][phase], "phase": phase, "order": order,
                    "file": str(REPO / FIXTURE), "canonical_file": FIXTURE,
@@ -388,6 +501,8 @@ def run_phase(args, doc, baseline, kernel, phase, scratch_root, output, storage,
     ready = terminal = init_pid = init_fd = scratch_mount = None
     network = None
     caused_death = None
+    permitted = False
+    failure = None
     descendants = {}
     observed_deleted_open = False
     guardian, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
@@ -398,7 +513,7 @@ def run_phase(args, doc, baseline, kernel, phase, scratch_root, output, storage,
                 "--release", str(args.release), "--release-sha256", args.release_sha256, "init",
                 "--root", str(root), "--scratch", str(scratch), "--control", str(control),
                 "--parent", encode(parent).decode(), "--phase", phase, "--deadline",
-                str(min(deadline + 1, args.deadline - 2) if case in {"Q3", "Q4"} else deadline),
+                str(deadline),
                 "--fd", str(child.fileno())]
         launcher = subprocess.Popen(argv, env=BOOT_ENV, cwd="/", stdin=subprocess.DEVNULL,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -413,16 +528,7 @@ def run_phase(args, doc, baseline, kernel, phase, scratch_root, output, storage,
             next_sample = start
             while set(streams.get_map()) - {args.fd} or launcher.poll() is None:
                 now = time.monotonic()
-                if now >= deadline and caused_death is None and case in {"Q3", "Q4"}:
-                    require(init_fd is not None, "synthetic phase timed out before permit")
-                    caused_death = "deadline"
-                    if not pidfd_dead(init_fd):
-                        try:
-                            signal.pidfd_send_signal(init_fd, signal.SIGKILL)
-                        except ProcessLookupError:
-                            pass
-                    deadline = min(now + 2, args.deadline - 1)
-                require(now < deadline, f"{phase} deadline exceeded")
+                require_phase_active(now, deadline, phase)
                 if case and init_pid is not None:
                     if case == "Q8" and (scratch / "deleted-open").is_file():
                         deleted = storage.sample(init_pid=init_pid, scratch_mount=scratch_mount)
@@ -442,10 +548,7 @@ def run_phase(args, doc, baseline, kernel, phase, scratch_root, output, storage,
                             launcher.kill()
                             caused_death = "launcher"
                         if case in {"Q7-guardian", "Q7-observer"}:
-                            publish(output / f"{case}.armed.json", encode({
-                                "guardian": os.getpid(), "init": init_pid,
-                                "launcher": launcher.pid, "descendants": list(descendants),
-                            }))
+                            arm_death_probe(arm, launcher, init_pid, init_fd, descendants, permitted)
                 if now >= next_sample:
                     require(now - next_sample < INTERVAL, "missed storage sampling observation")
                     storage.sample(init_pid=init_pid, scratch_mount=scratch_mount)
@@ -453,13 +556,7 @@ def run_phase(args, doc, baseline, kernel, phase, scratch_root, output, storage,
                 for event, _ in streams.select(max(0, min(deadline, next_sample) - time.monotonic())):
                     target = event.data
                     if target == "observer":
-                        if ((case == "Q7-observer-before" and ready is not None)
-                                or (case == "Q7-observer" and descendants)):
-                            guardian.shutdown(socket.SHUT_WR)
-                            streams.unregister(args.fd)
-                            caused_death = "observer"
-                            continue
-                        raise RuntimeError("Owner observer lost")
+                        require_phase_active(time.monotonic(), deadline, phase, observer_ready=True)
                     if target == "control":
                         if not guardian.recv(1, socket.MSG_PEEK):
                             streams.unregister(guardian)
@@ -483,12 +580,10 @@ def run_phase(args, doc, baseline, kernel, phase, scratch_root, output, storage,
                                     "init unavailable before permit")
                             network = capture_network_evidence(scratch)
                             if case in {"Q7-guard-before", "Q7-observer-before"}:
-                                publish(output / f"{case}.armed.json", encode({
-                                    "guardian": os.getpid(), "init": init_pid,
-                                    "launcher": launcher.pid, "descendants": [],
-                                }))
+                                arm_death_probe(arm, launcher, init_pid, init_fd, descendants, permitted)
                             else:
                                 guardian.send(b"START")
+                                permitted = True
                         else:
                             require(pid == init_pid and terminal is None and value.keys() == {"pytest_exit"},
                                     "unexpected init terminal message")
@@ -500,26 +595,26 @@ def run_phase(args, doc, baseline, kernel, phase, scratch_root, output, storage,
                         require(len(target) <= MIB, f"{phase} raw stream exceeded 1 MiB")
                     else:
                         streams.unregister(event.fileobj)
-            launcher_status = launcher.wait(timeout=max(0, deadline - time.monotonic()))
+            require_phase_active(time.monotonic(), deadline, phase)
+            try:
+                launcher_status = launcher.wait(timeout=max(0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired as exc:
+                raise PhaseFailure(f"{phase.upper()}_TIMEOUT") from exc
             require(init_fd is not None and pidfd_dead(init_fd), "namespace teardown unverified")
-            require(time.monotonic() < deadline, "teardown completed outside the phase deadline")
+            require_phase_active(time.monotonic(), deadline, phase)
             require(all(pidfd_dead(fd) for fd in descendants.values()), "namespace descendant survived teardown")
+        except Exception as exc:
+            failure = exc if isinstance(exc, PhaseFailure) else PhaseFailure("PHASE_ERROR")
+            if failure is not exc:
+                failure.__cause__ = exc
         finally:
             guardian.close()
+            teardown = {}
+            publication = {}
             try:
-                if init_fd is not None and not pidfd_dead(init_fd):
-                    try:
-                        signal.pidfd_send_signal(init_fd, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                if launcher.poll() is None:
-                    launcher.kill()  # The unreaped direct child's PID cannot be recycled.
-                    launcher.wait(timeout=max(0, min(2, args.deadline - time.monotonic())))
-                if init_fd is not None:
-                    poll = select.poll()
-                    poll.register(init_fd, select.POLLIN)
-                    require(poll.poll(max(0, int(min(2, args.deadline - time.monotonic()) * 1000))),
-                            "init pidfd teardown could not be observed")
+                teardown = teardown_phase(launcher, init_fd, descendants, args.deadline)
+            except Exception:
+                failure = failure or PhaseFailure("TEARDOWN_ERROR")
             finally:
                 if init_fd is not None:
                     os.close(init_fd)
@@ -527,17 +622,32 @@ def run_phase(args, doc, baseline, kernel, phase, scratch_root, output, storage,
                     os.close(fd)
                 launcher.stdout.close()
                 launcher.stderr.close()
-                for suffix, raw in (("stdout", stdout), ("stderr", stderr)):
-                    publish(output / f"{case or phase}.{suffix}", raw[:MIB])
+                for suffix, raw in (("stdout", stdout), ("stderr", stderr), ("network.log", network)):
+                    if raw is None or (suffix == "network.log" and failure is None):
+                        continue
+                    try:
+                        publication[suffix] = publish(output / f"{case or phase}.{suffix}", raw[:MIB])
+                    except Exception:
+                        publication[suffix] = None
+                        failure = failure or PhaseFailure("PUBLICATION_ERROR")
+            if failure is not None:
+                failure.record = {"phase": phase, "classification": failure.classification,
+                                  "startup_permitted": permitted, "teardown": teardown,
+                                  "cleanup": "retained", "publication": publication}
+                if case in {"Q3", "Q4"}:
+                    failure.record["collection_started"] = (private_state / "collection-started").is_file()
+                    failure.record["execution_started"] = (private_state / "execution-started").is_file()
+                publish(output / f"{case or phase}.failure.json", encode(failure.record))
+                raise failure
     if case:
         payload, info = bounded_read(control, MIB)
         require(payload == control_bytes and baseline.identity(info) == control_identity,
                 "synthetic protected sentinel changed")
-        if case in {"Q1", "Q2-pass", "Q5", "Q8", "Q9"}:
+        if case in {"Q1", "Q2-pass", "Q4-collection", "Q5", "Q8", "Q9"}:
             require(launcher_status == 0 and terminal == {"pytest_exit": 0}, "synthetic success case failed")
         if case == "Q2-fail":
             require(launcher_status == 1 and terminal == {"pytest_exit": 7}, "lost intentional exit 7")
-        if case in {"Q3", "Q4", "Q6-init", "Q6-launcher", "Q7-observer", "Q7-observer-before"}:
+        if case in {"Q6-init", "Q6-launcher"}:
             require(launcher_status != 0 and terminal is None and caused_death is not None,
                     "synthetic failure case appeared successful")
         if case == "Q8":
@@ -546,11 +656,17 @@ def run_phase(args, doc, baseline, kernel, phase, scratch_root, output, storage,
             require(descendants, "synthetic descendants were not observed before teardown")
         require(network is not None, "missing pre-permit network evidence")
         network_artifact = publish(output / f"{case}.network.log", network)
-        return {"case": case, "launcher_exit": launcher_status, "worker": terminal,
+        report = {"case": case, "launcher_exit": launcher_status, "worker": terminal,
                 "network": network_artifact,
                 "cause": caused_death, "descendants_observed": len(descendants), "boundary": ready,
                 "start": start, "phase_deadline": phase_deadline, "finish": time.monotonic(),
                 "storage": storage.results()}
+        if case == "Q4-collection":
+            raw, observed = ledger(private_state / "ledger.json", content, phase, order)
+            report["order"] = observed
+            report["configuration"] = decode(raw)["configuration"]
+            report["ledger"] = publish(output / f"{case}.ledger.json", raw)
+        return report
     require(launcher_status == 0 and terminal == {"pytest_exit": 0},
             f"{phase} did not exit cleanly (launcher={launcher_status}, init={terminal})")
     raw, observed = ledger(private_state / "ledger.json", content, phase, order)
@@ -652,11 +768,8 @@ def guardian(args, doc, baseline, kernel):
     owned = transient.stat()
     storage = Storage(transient, args.output)
     storage.sample()
-    order = None
-    phases = []
-    for phase in stages:
-        order, report = run_phase(args, doc, baseline, kernel, phase, transient, args.output, storage, order)
-        phases.append(report)
+    phases = run_stages(stages, lambda phase, order: run_phase(
+        args, doc, baseline, kernel, phase, transient, args.output, storage, order))
     after = integrity(doc, args.deadline - 3, baseline)
     require(before == after and not observer.poll(0), "postflight integrity or observer failure")
     storage.sample()
@@ -672,11 +785,99 @@ def guardian(args, doc, baseline, kernel):
     return 0
 
 
+def run_stages(stages, dispatch):
+    order = None
+    reports = []
+    for phase in stages:
+        order, report = dispatch(phase, order)
+        reports.append(report)
+    return reports
+
+
+def fork_control(target, pass_fds):
+    pid = os.fork()
+    if pid != 0:
+        return pid
+    try:
+        allowed = {0, 1, 2, *pass_fds}
+        for entry in os.listdir("/proc/self/fd"):
+            fd = int(entry)
+            if fd not in allowed:
+                try:
+                    os.close(fd)
+                except OSError as exc:
+                    if exc.errno != errno.EBADF:
+                        raise
+        with open(os.devnull, "rb") as stream:
+            os.dup2(stream.fileno(), 0)
+        os.environ.clear()
+        os.environ.update(BOOT_ENV)
+        os.chdir("/")
+        status = target()
+    except Exception as error:
+        print(f"C2 guardian failed: {error}", file=sys.stderr, flush=True)
+        status = 1
+    os._exit(status)
+
+def wait_control(pid, deadline):
+    while True:
+        observed, status = os.waitpid(pid, os.WNOHANG)
+        if observed == pid:
+            return os.waitstatus_to_exitcode(status)
+        if time.monotonic() >= deadline:
+            raise TimeoutError("guardian wait deadline exceeded")
+        time.sleep(0.01)
+
+
+def start_observed_guardian(dispatch, listening, extra_fds=()):
+    pid = fork_control(dispatch, (listening, *extra_fds))
+    os.close(listening)
+    return pid
+
+
+def reap_launcher(handle, deadline):
+    while True:
+        receipt = os.waitid(os.P_PIDFD, handle, os.WEXITED | os.WNOHANG)
+        if receipt is not None:
+            return receipt.si_status if receipt.si_code == os.CLD_EXITED else -receipt.si_status
+        require(time.monotonic() < deadline, "orphan launcher reap deadline exceeded")
+        time.sleep(0.01)
+
+
+def stop_control(pid, deadline):
+    # This is an owned, unreaped direct child, so its PID cannot be reused.
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    return wait_control(pid, deadline)
+
+
+def publish_observer_failure(output, pin, classification, guardian_wait, phase_failure=None):
+    observed = phase_failure or {}
+    return publish(output / "observer-failure.json", encode({
+        "schema": 1, "state": "NON_SUCCESS", "release_sha256": pin,
+        "classification": observed.get("classification", classification),
+        "phase": observed.get("phase"), "startup_permitted": observed.get("startup_permitted"),
+        "guardian_wait": guardian_wait, "teardown": observed.get("teardown"),
+        "cleanup": observed.get("cleanup", "unverified"),
+        "publication": observed.get("publication"),
+    }))
+
+
+def observer_failure_phase(output, phases):
+    for phase in phases:
+        try:
+            raw, _ = bounded_read(output / f"{phase}.failure.json", MIB)
+        except FileNotFoundError:
+            continue
+        return decode(raw)
+    return None
+
+
 def observe(args, doc):
-    require(doc["purpose"] in {"fixtures", "configuration"}, "invalid observer release")
-    candidate = doc["purpose"] == "configuration"
-    expected_state = "CONFIGURATION_CANDIDATE" if candidate else "PROVISIONAL"
-    expected_phases = ["collection"] if candidate else list(PHASE_SECONDS)
+    expected_phases = release_phases(doc)
+    expected_state = "CONFIGURATION_CANDIDATE" if doc["purpose"] == "configuration" else "PROVISIONAL"
     start = time.monotonic()
     deadline = start + 600
     args.output = Path(doc["output"])
@@ -686,21 +887,24 @@ def observe(args, doc):
     require(not os.listxattr(args.output) and stat.S_IMODE(args.output.stat().st_mode) == 0o700,
             "report destination inherited unexpected permissions")
     listening, heartbeat = os.pipe2(os.O_CLOEXEC)
-    process = None
+    args.fd = listening
+    args.deadline = deadline
+    pid = None
+    status = None
+    classification = "GUARDIAN_ERROR"
     try:
-        command = [SYS_PYTHON, "-ISB", __file__, "--release", str(args.release),
-                   "--release-sha256", args.release_sha256, "guardian",
-                   "--fd", str(listening), "--deadline", str(deadline), "--output", str(args.output)]
-        process = subprocess.Popen(command, env=BOOT_ENV, cwd="/", pass_fds=(listening,),
-                                   stdin=subprocess.DEVNULL)
-        os.close(listening)
+        baseline, kernel = boot(doc["code"])
+        # The guardian inherits the authenticated dispatch, output and deadline.
+        # There is no CLI entry point that can replace these values.
+        pid = start_observed_guardian(lambda: guardian(args, doc, baseline, kernel), listening)
         listening = None
-        status = process.wait(timeout=max(0, deadline - time.monotonic() - 3))
+        status = wait_control(pid, deadline - 3)
+        pid = None
         require(status == 0 and time.monotonic() < deadline, f"guardian did not pass (exit {status})")
         result, info = bounded_read(args.output / "guardian.json", MIB)
         parsed = decode(result)
         require(parsed["state"] == expected_state and parsed["release_sha256"] == args.release_sha256
-                and [phase["phase"] for phase in parsed["phases"]] == expected_phases,
+                and tuple(phase["phase"] for phase in parsed["phases"]) == expected_phases,
                 "guardian terminal record does not match the observed run")
         publish(args.output / "observer.json", encode({
             "schema": 1, "guardian_wait": status, "observer_started": start, "state": expected_state,
@@ -709,76 +913,170 @@ def observe(args, doc):
             "guardian_device": info.st_dev, "guardian_inode": info.st_ino,
         }))
         require(time.monotonic() < deadline, "observer publication exceeded its deadline")
-    finally:
+    except Exception as exc:
+        if isinstance(exc, TimeoutError):
+            classification = "GUARDIAN_TIMEOUT"
         os.close(heartbeat)
+        heartbeat = None
+        if pid is not None:
+            try:
+                status = wait_control(pid, deadline - 1)
+                pid = None
+            except TimeoutError:
+                try:
+                    status = stop_control(pid, deadline)
+                except (OSError, TimeoutError):
+                    classification = "GUARDIAN_REAP_UNVERIFIED"
+                pid = None
+        try:
+            phase_failure = observer_failure_phase(args.output, expected_phases)
+        except (OSError, ValueError, RuntimeError):
+            phase_failure = None
+        publish_observer_failure(args.output, args.release_sha256, classification, status, phase_failure)
+        raise
+    finally:
+        if heartbeat is not None:
+            os.close(heartbeat)
         if listening is not None:
             os.close(listening)
-        if process is not None and process.poll() is None:
-            process.kill()
-            process.wait(timeout=max(0, deadline - time.monotonic()))
     return 0
 
 
 QUALIFICATION_DEATHS = ("Q7-guard-before", "Q7-guardian", "Q7-observer-before", "Q7-observer")
 
 
-def qualification_death(args, state, output, case):
-    # The qualification controller survives either injected death. When
-    # simulating observer loss, kill the sole writer process of the liveness pipe.
-    end = min(args.deadline - 1, time.monotonic() + 10)
+def qualification_death(args, doc, baseline, kernel, state, output, case, end):
     read_end, write_end = os.pipe2(os.O_CLOEXEC)
-    guardian = holder = None
-    tracked = []
+    control, probe = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+    victim = None
+    guardian_wait = None
+    handles = []
+    observer_is_victim = case.startswith("Q7-observer")
+    child_args = argparse.Namespace(**vars(args))
+    child_args.fd = read_end
+    child_args.deadline = end
+
+    def dispatch():
+        run_phase(child_args, doc, baseline, kernel, "execution", state, output,
+                  Storage(state, output), None, case=case, arm=probe)
+        return 0
+
+    def observed_dispatch():
+        guardian_pid = start_observed_guardian(dispatch, read_end, (probe.fileno(),))
+        probe.close()
+        return wait_control(guardian_pid, end)
+
+    observation = output / case
+    observation.mkdir(mode=0o700)
     try:
-        if case.startswith("Q7-observer"):
-            holder = subprocess.Popen(
-                [SYS_PYTHON, "-ISB", "-c", "import time; time.sleep(20)"], env=BOOT_ENV,
-                cwd="/", stdin=subprocess.DEVNULL, pass_fds=(write_end,),
-            )
+        if observer_is_victim:
+            victim = fork_control(observed_dispatch, (read_end, write_end, probe.fileno()))
+            os.close(read_end)
+            read_end = None
             os.close(write_end)
             write_end = None
-        command = [SYS_PYTHON, "-ISB", __file__, "--release", str(args.release),
-                   "--release-sha256", args.release_sha256, "qualification-child",
-                   "--fd", str(read_end), "--deadline", str(end), "--case", case,
-                   "--state", str(state), "--output", str(output)]
-        guardian = subprocess.Popen(command, env=BOOT_ENV, cwd="/", pass_fds=(read_end,),
-                                    stdin=subprocess.DEVNULL)
-        arm_file = output / f"{case}.armed.json"
-        while not arm_file.exists():
-            require(time.monotonic() < end and guardian.poll() is None, "death test did not arm")
-            time.sleep(0.02)
-        armed = decode(bounded_read(arm_file, MIB)[0])
-        require(armed["guardian"] == guardian.pid, "death test guardian identity drift")
-        for pid in (armed["init"], armed["launcher"], *armed["descendants"]):
-            tracked.append(os.pidfd_open(pid))
-        victim = holder if holder is not None else guardian
-        victim.kill()
-        require(victim.wait(timeout=max(0, end - time.monotonic())) == -signal.SIGKILL,
-                "actual SIGKILL wait not observed")
-        if holder is not None:
-            require(guardian.wait(timeout=max(0, end - time.monotonic())) == 0,
-                    "guardian could not observe the injected observer death")
-        while not all(pidfd_dead(fd) for fd in tracked):
+        else:
+            victim = start_observed_guardian(dispatch, read_end, (probe.fileno(),))
+            read_end = None
+        probe.close()
+        control.settimeout(max(0.001, end - time.monotonic()))
+        armed, handles = receive_death_probe(control)
+        permitted = not case.endswith("-before")
+        require(armed["startup_permitted"] is permitted, "death probe armed in wrong permit state")
+        guardian_pid = armed["members"][2]
+        status = kernel.status(f"/proc/{guardian_pid}/status")
+        require(not pidfd_dead(handles[2]) and (
+            (observer_is_victim and int(status["PPid"]) == victim)
+            or (not observer_is_victim and guardian_pid == victim)),
+            "death probe guardian does not belong to selected observer")
+        os.kill(victim, signal.SIGKILL)
+        victim_wait = wait_control(victim, end)
+        victim = None
+        require(victim_wait == -signal.SIGKILL, "missing death probe wait")
+        guardian_wait = reap_launcher(handles[2], end) if observer_is_victim else victim_wait
+        require(guardian_wait != 0, "guardian reported success after supervisor death")
+        while not all(pidfd_dead(fd) for fd in handles):
             require(time.monotonic() < end, "processes survived injected supervisor death")
-            time.sleep(0.02)
-        launcher_exit = None
-        if holder is None:
-            observed, wait_status = os.waitpid(armed["launcher"], os.WNOHANG)
-            require(observed == armed["launcher"], "orphan launcher was not reaped")
-            launcher_exit = os.waitstatus_to_exitcode(wait_status)
+            time.sleep(0.01)
+        if observer_is_victim:
+            record = observer_failure_phase(output, (case,))
+            require(record is not None and record["classification"] == "OBSERVER_LOST"
+                    and record["startup_permitted"] is permitted and verified_abort(record),
+                    "missing production observer-loss teardown receipt")
+        else:
+            # The qualification controller adopts the orphan launcher.
+            launcher_exit = reap_launcher(handles[1], end)
             require(launcher_exit != 0, "orphan launcher unexpectedly succeeded")
-        return {"case": case, "victim_wait": victim.returncode, "launcher_wait": launcher_exit,
-                "guardian_wait": guardian.returncode, "terminated_handles": len(tracked)}
+            record = {"phase": "execution", "classification": "GUARDIAN_KILLED",
+                      "startup_permitted": permitted, "cleanup": "retained", "publication": None,
+                      "teardown": {"init_terminated": True, "launcher_reaped": True,
+                                   "launcher_exit": launcher_exit,
+                                   "descendants_terminated": True if permitted else None}}
+        evidence = publish_observer_failure(observation, args.release_sha256,
+                                            record["classification"], guardian_wait, record)
+        return {"case": case, "victim_wait": victim_wait, "guardian_wait": guardian_wait,
+                "terminated_handles": len(handles), "failure": record, "observer": evidence}
+    except Exception:
+        if not (observation / "observer-failure.json").exists():
+            publish_observer_failure(observation, args.release_sha256, "DEATH_PROBE_UNVERIFIED",
+                                     guardian_wait)
+        raise
     finally:
-        os.close(read_end)
+        control.close()
+        probe.close()
+        if read_end is not None:
+            os.close(read_end)
         if write_end is not None:
             os.close(write_end)
-        for fd in tracked:
+        for fd in handles:
             os.close(fd)
-        for process in (holder, guardian):
-            if process is not None and process.poll() is None:
-                process.kill()
-                process.wait(timeout=max(0, args.deadline - time.monotonic()))
+        if victim is not None:
+            stop_control(victim, args.deadline)
+
+
+def verified_abort(record):
+    teardown = record["teardown"]
+    return (teardown.get("init_terminated") is True and teardown.get("launcher_reaped") is True
+            and type(teardown.get("launcher_exit")) is int and teardown["launcher_exit"] != 0
+            and teardown.get("descendants_terminated") is not False
+            and set(record["publication"] or {}) == {"stdout", "stderr", "network.log"}
+            and all(value is not None for value in record["publication"].values()))
+
+
+def qualification_deadline(args, doc, baseline, kernel, state, output, case):
+    dispatches = []
+    accepted = []
+    limit = min(args.deadline, time.monotonic() + 10)
+    child_args = argparse.Namespace(**vars(args))
+    child_args.deadline = limit
+
+    def dispatch(phase, order):
+        dispatches.append(phase)
+        if case == "Q3" and phase == "execution":
+            publish(output / "Q3-forbidden-execution.json", encode({"phase": phase}))
+            raise RuntimeError("Q3 execution reached after blocked collection")
+        name = "Q4-collection" if case == "Q4" and phase == "collection" else case
+        result = run_phase(child_args, doc, baseline, kernel, phase, state, output,
+                           Storage(state, output), order, case=name,
+                           synthetic_configuration=accepted[0]["configuration"] if accepted else None)
+        accepted.append(result)
+        return result.get("order"), result
+
+    try:
+        run_stages(("collection", "execution"), dispatch)
+    except PhaseFailure as failure:
+        expected = ["collection"] if case == "Q3" else ["collection", "execution"]
+        require(failure.classification == f"{expected[-1].upper()}_TIMEOUT"
+                and dispatches == expected and len(accepted) == len(expected) - 1
+                and failure.record is not None and failure.record["startup_permitted"]
+                and verified_abort(failure.record)
+                and failure.record["collection_started"] is (case == "Q3")
+                and failure.record["execution_started"] is (case == "Q4")
+                and not (output / "Q3-forbidden-execution.json").exists(),
+                "qualification deadline did not prove the production phase gate")
+        return {"case": case, "dispatches": dispatches, "accepted": accepted,
+                "failure": failure.record, "forbidden_execution": False}
+    raise RuntimeError("qualification deadline unexpectedly succeeded")
 
 
 def qualify(args, doc, baseline, kernel):
@@ -803,11 +1101,15 @@ def qualify(args, doc, baseline, kernel):
     cases = []
     try:
         for case in ("Q1", "Q2-pass", "Q2-fail", "Q3", "Q4", "Q5", "Q6-init", "Q6-launcher"):
-            phase = "collection" if case == "Q3" else "execution"
-            cases.append(run_phase(args, doc, baseline, kernel, phase, state, output,
-                                   Storage(state, output), None, case=case))
-        for case in QUALIFICATION_DEATHS:
-            cases.append(qualification_death(args, state, output, case))
+            if case in {"Q3", "Q4"}:
+                cases.append(qualification_deadline(args, doc, baseline, kernel, state, output, case))
+            else:
+                cases.append(run_phase(args, doc, baseline, kernel, "execution", state, output,
+                                       Storage(state, output), None, case=case))
+        death_deadline = min(args.deadline - 1, time.monotonic() + 18)
+        for index, case in enumerate(QUALIFICATION_DEATHS):
+            end = time.monotonic() + (death_deadline - time.monotonic()) / (4 - index)
+            cases.append(qualification_death(args, doc, baseline, kernel, state, output, case, end))
         for case in ("Q8", "Q9"):
             cases.append(run_phase(args, doc, baseline, kernel, "execution", state, output,
                                    Storage(state, output), None, case=case))
@@ -833,23 +1135,13 @@ def main():
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser("observe")
     commands.add_parser("qualify")
-    cases = commands.add_parser("qualification-child", help=argparse.SUPPRESS)
-    cases.add_argument("--fd", required=True, type=int)
-    cases.add_argument("--case", required=True, choices=QUALIFICATION_DEATHS)
-    cases.add_argument("--deadline", required=True, type=float)
-    cases.add_argument("--state", required=True, type=Path)
-    cases.add_argument("--output", required=True, type=Path)
-    for mode in ("guardian", "init"):
-        child = commands.add_parser(mode, help=argparse.SUPPRESS)
-        child.add_argument("--fd", required=True, type=int)
-        child.add_argument("--deadline", required=True, type=float)
-        if mode == "guardian":
-            child.add_argument("--output", required=True, type=Path)
-        else:
-            for name in ("root", "scratch", "control"):
-                child.add_argument(f"--{name}", type=Path, required=True)
-            child.add_argument("--parent", required=True)
-            child.add_argument("--phase", choices=PHASE_SECONDS, required=True)
+    child = commands.add_parser("init", help=argparse.SUPPRESS)
+    child.add_argument("--fd", required=True, type=int)
+    child.add_argument("--deadline", required=True, type=float)
+    for name in ("root", "scratch", "control"):
+        child.add_argument(f"--{name}", type=Path, required=True)
+    child.add_argument("--parent", required=True)
+    child.add_argument("--phase", choices=PHASE_SECONDS, required=True)
     args = parser.parse_args()
     os.umask(0o077)
     try:
@@ -864,14 +1156,6 @@ def main():
         baseline, kernel = boot(doc["code"])
         if args.action == "qualify":
             return qualify(args, doc, baseline, kernel)
-        if args.action == "qualification-child":
-            require(doc["purpose"] == "qualification", "incorrect qualification child release")
-            result = run_phase(args, doc, baseline, kernel, "execution", args.state, args.output,
-                               Storage(args.state, args.output), None, case=args.case)
-            publish(args.output / f"{args.case}.result.json", encode(result))
-            return 0
-        if args.action == "guardian":
-            return guardian(args, doc, baseline, kernel)
         return init(args, doc, baseline, kernel)
     except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as error:
         print(f"C2 {args.action} failed: {error}", file=sys.stderr)

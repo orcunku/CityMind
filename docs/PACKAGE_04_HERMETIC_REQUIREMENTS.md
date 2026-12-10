@@ -39,3 +39,22 @@ cancellation at the existing checkpoints, and the bound transport limits
 each socket operation to the remaining deadline. A running Python thread
 cannot be forcibly killed through task cancellation. The current network
 trust and DNS limitations remain tracked under V9-08.
+
+## Q3, Q4 and Q7 production control requirements
+
+These rows restore the case predicates from the independent I1 R2
+preimplementation matrix, section 11. The other cases retain their existing
+acceptance criteria and the entire qualification retains its 150-second limit
+and zero automatic retries.
+
+| Case | Required later runtime observation | Implementation |
+| --- | --- | --- |
+| Q3, at most 10 seconds | Synthetic pytest collection enters the blocking module before the deadline. The production stage gate refuses execution. The forbidden dispatch marker and the fixture execution marker are absent. Observe COLLECTION_TIMEOUT, launcher nonzero wait, PID 1 termination on its pidfd, and structured non-success. | `runner.py:371`, `:378`, `:452` and `:1046` run and classify the phase, record both markers and carry the failure through the production stage loop at `:788`. |
+| Q4, at most 10 seconds | Synthetic pytest collection completes and passes the ledger check. Its ordered item identity and configuration feed execution. Observe the execution marker, EXECUTION_TIMEOUT, launcher nonzero wait, PID 1 termination and no success record for the blocked phase. | `runner.py:452`, `:665`, `:788` and `:1046` stage the fixture, validate and pass collection state, and accept only observed execution timeout and teardown. |
+| Q7, at most 18 seconds across four windows | Kill the bound guardian or the actual lifecycle observer before and after the permit, with the independent controller alive. Before-permit cases show no permit. After-permit cases observe the started worker and descendant. Observe PID 1 and descendant termination, real guardian and launcher waits or explicit missing observation, and a surviving-controller non-success record. | `runner.py:407`, `:425`, `:832`, `:838`, `:856` and `:948` transfer and validate live pidfds, share observer dispatch and phase-loss handling with production, and retain actual wait evidence. |
+
+The tests in `scripts/p04_harness/test_control_paths.py` run only on the host.
+They use ordinary child processes for pidfds and reap observations and mock
+phase workloads for gate and publication assertions. The authenticated release,
+kernel namespace observation and actual 150-second runtime measurement remain
+independent qualification requirements.
