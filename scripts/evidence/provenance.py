@@ -15,7 +15,6 @@ HISTORICAL = EVIDENCE_ROOT / "package03-historical-benchmark.json"
 BENCHMARK = "ccb04ce6a3eb7f61c38cd66a69c3c0b5bc45837ee0c69ed9e37019f810b17380"
 DATASET = "ad5d0f97be32125c68316f0deee7ac4facb66f069be96713f4d6baeb6465449b"
 STARTUP_ENV = {"PATH": "/usr/bin:/bin", "LC_ALL": "C"}
-PINNED_HEAD = "e10425811ec15ab9868f050a25a041e7049382b7"
 PINNED_BRANCH = "wip/package-04-reliability"
 
 
@@ -40,8 +39,11 @@ def capture(root, profile):
     head = git("rev-parse", "HEAD").decode().strip()
     branch = git("branch", "--show-current").decode().strip()
     staged = git("diff", "--cached", "--name-only", "-z")
-    if (head, branch) != (PINNED_HEAD, PINNED_BRANCH) or staged:
-        raise ValueError("unexpected repository checkpoint or staged changes")
+    if branch != PINNED_BRANCH or staged:
+        raise ValueError("unexpected repository branch or staged changes")
+    status = git("status", "--porcelain=v1", "--untracked-files=all", "-z")
+    if status:
+        raise ValueError("unexpected worktree change")
     if sha256(BASELINE) != BASELINE_DIGEST:
         raise ValueError("baseline manifest changed")
     baseline = dict(line.split("  ", 1)[::-1] for line in BASELINE.read_text().splitlines())
@@ -56,17 +58,13 @@ def capture(root, profile):
     }
     for folder in ("scripts/evidence", "tests/evidence"):
         candidates.update(str(p.relative_to(root)) for p in (root / folder).iterdir() if p.is_file())
-    status = git("status", "--porcelain=v1", "--untracked-files=all", "-z").decode()
-    for entry in status.strip("\0").split("\0") if status else ():
-        if entry[:3] not in (" M ", "?? ") or entry[3:] not in candidates:
-            raise ValueError("unexpected worktree change")
     for name, expected in baseline.items():
         path = root / name
         if path.resolve(strict=True) != path or sha256(path) != expected:
             raise ValueError(f"baseline changed: {name}")
     executable = Path(sys.executable).resolve(strict=True)
     identity = {
-        "head": head, "branch": branch, "status": status.split("\0")[:-1],
+        "head": head, "branch": branch, "status": [],
         "head_tree": git("rev-parse", "HEAD^{tree}").decode().strip(),
         "index_diff_empty": True,
         "baseline": {"path": str(BASELINE), "sha256": BASELINE_DIGEST, "verified_paths": 415},

@@ -57,4 +57,187 @@ Linux lifecycle supervision depends on procfs identity, pidfds and child subreap
 
 Use the exact reviewed Owner handoff invocation for the successor. Its enclosing command runs in a newly created network namespace with no external interfaces or routes. Payloads retain their nested preflight checks. The Owner capability preflight is contextual input. The nested transition and lifecycle outcomes still require the one authorized validation sequence.
 
-A single network receipt also retains enclosing observed driver exits, so eight workloads require fifteen directories. The terminal writer records its own intended exit. The invoking Bash observes the actual terminal writer exit and records it in the separate validation exit report. Seven R2 directories are already consumed, including the three failed-attempt directories, leaving fifteen within the cumulative 22-directory and 30 MiB budgets. The Owner recovery validation has 1,620 seconds including cleanup and finalization. Both retained failed-startup roots remain in transient accounting. Use the sealed Owner capability procedure before seeking release of the full validation. It qualifies the selected native or libc pidfd backend inside the actual Owner context without running validation profiles. The enclosing driver checks cumulative evidence and private-state usage after sealing the terminal receipt. The exit reporter checks the shared deadline and the disk reserve after cleanup and report synchronization. Only the four exact verified read-only protection mounts may be excluded from inventory counts.
+A single network receipt also retains enclosing observed driver exits, so eight workloads require fifteen directories. The terminal writer records its own intended exit. The invoking Bash observes the actual terminal writer exit and records it in the separate validation exit report. Use the separately released, sealed Owner capability procedure before seeking release of full validation. It qualifies the selected native or libc pidfd backend inside the actual Owner context without running validation profiles. The enclosing driver checks cumulative evidence and private-state usage after sealing the terminal receipt. The exit reporter checks the shared deadline and the disk reserve after cleanup and report synchronization.
+
+## ADR-P04B3-001 and Consolidated Amendment 02
+
+The Owner approved minimal Option C for Package 04B.3 I1 R2, the historical
+retained-state disposition, and an R2 managed directory cap of 23. The total
+implementation scope covers these ten repository files.
+
+- `scripts/evidence/build_policy.py`
+- `scripts/evidence/provenance.py`
+- `scripts/evidence/validate_r1.py`
+- `scripts/evidence/validate_r2.py`
+- `scripts/evidence/run_gate.py`
+- `scripts/evidence/verify_outcome.py`
+- `tests/evidence/test_evidence.py`
+- `docs/EVIDENCE_ENGINEERING_RUNBOOK.md`
+- `docs/PACKAGE_04_OPEN_FINDINGS_REGISTER.md`
+- `docs/AGENT_ENGINEERING_PROTOCOL.md`
+
+Release 03 permits edits to these five files.
+
+- `scripts/evidence/build_policy.py`
+- `scripts/evidence/validate_r2.py`
+- `tests/evidence/test_evidence.py`
+- `docs/EVIDENCE_ENGINEERING_RUNBOOK.md`
+- `docs/PACKAGE_04_OPEN_FINDINGS_REGISTER.md`
+
+After separate authorization, establish clean commit X on
+`wip/package-04-reliability` before generating the version-2 candidate policy.
+Freeze X through independent acceptance. Pass a new output path outside the
+checkout to the policy builder. Under the separately authorized successor
+release, that path may be the policy file in the successor anchor. Keep the
+policy external to the runner bundles and receipts it governs (F-07).
+The independent reviewer recomputes policy and artifact hashes, compares the
+policy identities with Git and candidate bytes at X, and reports the verified
+digests. The Owner checks X and supplies the digests from the independent report
+to the released invocation. The policy digest authenticates bytes against that
+external authorization. Live gates require exact commit, tree, branch, status,
+baseline, candidate and tool identities. The worktree and index must be clean.
+A sibling commit with the same tree has a different identity.
+
+The Owner invocation passes the policy digest through the wrapper, validation
+driver and profile driver to the runner. Direct runner invocations require the
+same external authority chain and explicit `--policy` and `--policy-sha256`.
+The profile driver checks all profiles before allocating receipts. The runner
+checks its executing tool snapshot and selected profile before allocating
+evidence, recaptures provenance before dispatch, and verifies continuity after
+execution. If identity changes between the pre-allocation check and recapture,
+the runner aborts before dispatch and intentionally leaves one unsealed evidence
+directory for forensic accounting (F-06). Preserve it and record the failure.
+The verifier binds the runner's 14-element invocation to the
+canonical policy path and digest. Historical semantic verification uses the
+original receipt's verifier snapshot and original policy digest. Preserve the
+predecessor, its failure report, manifests, payloads and unsealed inventories.
+
+All three historical roots are now `ABSENT_ATTESTED` under Amendment 02.
+
+- `/tmp/citymind-r2-owner.OaPvzIua`
+- `/tmp/citymind-r2-owner.KfVxqZTB`
+- `/tmp/citymind-r2-capability.y1_m0szn`
+
+Require exact ENOENT from `lstat` for each root. Reject reappearance, including
+empty directories and dangling symlinks, and refuse other inspection errors.
+Historical observations record 16,384 directory bytes for the first two
+groups and 4,096 for the formerly present capability root. Preserve the
+20,480-byte historical total, zero historical file bytes, and all prior
+observations and failure records. Current live retained-state use is zero bytes.
+Generic `PRESENT_EMPTY_RETAINED` handling still requires a real, empty 0700
+directory owned by UID:GID 1000:1000. It permits only the approved default ACL
+bytes and rejects access ACLs and unexpected xattrs.
+
+The Codex resume observation at 2026-12-10T15:39:51.050176+00:00 and the
+independent Owner observation at 2026-12-10T15:42:36.760083+00:00 ran in different
+execution contexts and both recorded ENOENT for all three paths. Boot time,
+`/tmp` birth time and the changed mount source support a restart explanation.
+The exact cause of the disappearance remains unresolved. Successor qualification
+must still check process references, including relevant references to deleted
+paths. Neither resume observation constitutes process clearance.
+
+The current managed inventory is 70 directories, including 63 historical and
+seven R2. The separately released successor consumes the eighth starting R2
+directory, leaving 15 reserved for validation within the cap of 23. The maximum
+is 86 adjusted, or 90 raw only with four independently verified read-only
+protection mounts. Keep the 30 MiB evidence, 500 MiB
+transient, 4 MiB safety margin, 3 GiB disk reserve, 8 MiB per file and 1,620-second
+validation allocation.
+
+The successor must authenticate its updated disposition and predecessor supersession
+records through the Owner-pinned bundle manifest. Bind the supporting report
+digests, including the independent Owner resume state verification. Check exclusive destinations,
+pure hashes before imports, the pinned policy and exact identity, inventory,
+retained roots and process clearance before allocating qualification state.
+Record any failure through the exclusive report and preserve state. The Owner
+issues separate implementation, test, commit, seal, qualification and
+validation releases. Use zero automatic retries.
+
+## Combined-namespace fixture harness candidate
+
+The C2 candidate is under `scripts/p04_harness/`. It requires an external
+Owner-controlled, mode-0600 release descriptor and a digest obtained through
+the independent release channel. The Owner verifies the runner digest before
+starting the system interpreter. The runner verifies companion code digests
+before loading them. The real pytest command uses the approved venv.
+
+The synthetic qualification invocation uses a descriptor with `schema: 1`,
+`purpose: qualification`, an expiration, the six code hashes, an exclusive
+absolute output directory outside managed evidence, and
+`qualification_seconds: 150`. Use it only after the Owner approves that budget.
+It records Q1–Q9 observations. The independent Owner record reconciles the
+fault-injection and plugin results before issuing a qualifying real fixture
+release. A synthetic contract test alone provides no kernel or real fixture
+acceptance evidence.
+
+The fixture descriptor uses `purpose: fixtures` and additionally binds
+`qualification_receipt`, `qualification_sha256`, `checkout`, `inventory`,
+`audit`, `evidence_parent_acl`, `dependencies_sha256`, and the separately pinned
+effective pytest configurations at `phases.collection.configuration` and
+`phases.execution.configuration`. The external receipt must match the code hashes
+and record PASS for Q1 through Q9. A distinct release with
+`purpose: configuration` may observe collection only after qualification.
+It emits a configuration candidate and cannot permit test execution. Pin
+the configuration separately in the executable fixture release. Runtime
+collection must agree before the execution phase can start. The execution phase repeats collection inside a
+fresh namespace, compares order and configuration, and checks each test phase.
+
+```bash
+env -i PATH=/usr/bin:/bin LC_ALL=C /usr/bin/python3 -ISB \
+  /workspaces/CityMind/scripts/p04_harness/runner.py \
+  --release "$owner_release" --release-sha256 "$owner_release_sha256" qualify
+env -i PATH=/usr/bin:/bin LC_ALL=C /usr/bin/python3 -ISB \
+  /workspaces/CityMind/scripts/p04_harness/runner.py \
+  --release "$owner_fixture_release" --release-sha256 "$owner_fixture_release_sha256" observe
+```
+
+Record the actual observer exit externally. Acceptance requires a zero
+observer exit, a matching `observer.json` and provisional `guardian.json`,
+teardown of both boundaries, endpoint integrity, and successful cleanup.
+Each phase retains its raw streams, structured ledger and offline probe.
+Treat a missing receipt, a deadline overrun or partial publication as failure.
+Keep retained failure state in place for independent disposition.
+
+The byte budget is sampled. Writable backing is the private host-backed
+scratch mount. The worker loses setup capabilities and receives standard
+input and output descriptors only. The supervisor accounts for attributable
+deleted-open regular files and deduplicates inode aliases. Host-level
+interference, short-lived unsampled writes and mappings retained after all
+file descriptors close remain limitations of the sampled evidence. C2 has no
+automatic retry or fallback.
+
+The preparatory integrity scripts remain preserved. Verification observed
+audit mtime and ctime of `1796807872693759752` ns and a default ACL on the
+managed evidence parent. Qualifying use requires independent disposition of
+both values. Preserve the existing evidence and its metadata. The 96 fixture
+identities and all frozen predecessor pins still match during read-only
+diagnostics. Local package inventory hashes establish observed byte identity;
+they require an externally authenticated artifact or dependency pin for
+qualification.
+
+## Supply-chain artifact check
+
+Provide an externally reviewed target-specific, fully hashed pip lock and an
+approved wheel manifest with `schema: 1`, a `profile`, its `lock_sha256` and a
+`packages` map. Key packages by normalized distribution name and record each
+selected wheel's `version`, `filename` and `sha256`. Keep acquisition separate
+from offline install and verification. Give the verifier the independently
+held manifest SHA-256. It checks that each selected wheel is approved by
+the lock, that its bytes and embedded name/version match, and that the
+wheelhouse has no extra artifacts.
+
+```bash
+umask 077
+python3 -ISB scripts/verify_supply_chain.py \
+  --lock "$target_lock" --wheel-manifest "$wheel_manifest" \
+  --wheel-manifest-sha256 "$owner_wheel_manifest_sha256" \
+  --wheelhouse "$approved_wheels" --sbom "$new_profile_sbom"
+```
+
+For verification after installation, repeat with each
+`--installed /absolute/site-packages` for the target profile. To bind the
+Python SBOM to an image, provide the independently observed OCI manifest
+digest with `--image-digest`. This verifier inventories Python distributions
+and selected wheels. An image-wide operating-system SBOM and vulnerability
+scan remain separate acceptance artifacts. Inspect vulnerability reports and
+preserve RISK-001 during local and hosted validation.

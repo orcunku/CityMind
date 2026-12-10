@@ -1,0 +1,112 @@
+"""Finite stand-ins for qualifying the C2 launcher without importing CityMind."""
+
+import errno
+import json
+import os
+from pathlib import Path
+import stat
+import time
+
+
+def check(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def deny_write(path):
+    try:
+        with path.open("ab"):
+            pass
+    except OSError as exc:
+        check(exc.errno in {errno.EROFS, errno.EPERM, errno.EACCES}, "unexpected write error")
+    else:
+        raise RuntimeError("protected sentinel admitted a writable descriptor")
+
+
+def test_boundary():
+    for descriptor in Path("/proc/self/fd").iterdir():
+        fd = int(descriptor.name)
+        try:
+            meta = os.fstat(fd)
+        except OSError as exc:
+            if exc.errno == errno.EBADF:
+                continue
+            raise
+        check(fd in (0, 1, 2), "unexpected inherited worker descriptor")
+        check(fd == 0 and stat.S_ISCHR(meta.st_mode) or fd in (1, 2) and stat.S_ISFIFO(meta.st_mode),
+              "unexpected worker standard descriptor type")
+    sentinel = Path("/phase-control.json")
+    deny_write(sentinel)
+    alias = Path("/tmp/sentinel-alias")
+    alias.symlink_to(sentinel)
+    deny_write(alias)
+    for path in (Path("/proc/1/root/phase-control.json"), Path("/proc/self/root/phase-control.json")):
+        deny_write(path)
+    try:
+        os.link(sentinel, "/tmp/sentinel-link")
+    except OSError as exc:
+        check(exc.errno in {errno.EXDEV, errno.EROFS, errno.EPERM, errno.EACCES}, "unexpected link error")
+    else:
+        raise RuntimeError("could link a protected inode into writable state")
+    import ctypes
+    libc = ctypes.CDLL(None, use_errno=True)
+    check(libc.unshare(0x10000000) == -1 and ctypes.get_errno() == errno.EPERM,
+          "worker reacquired user namespace authority")
+    check(libc.mount(None, b"/", None, 32, None) == -1 and ctypes.get_errno() == errno.EPERM,
+          "worker retained mount authority")
+    Path("/tmp/synthetic-scratch").write_text("writable", encoding="ascii")
+
+
+def leave_descendant():
+    child = os.fork()
+    if child == 0:
+        os.setsid()
+        if os.fork():
+            os._exit(0)
+        Path("/tmp/descendant-ready").write_text(str(os.getpid()), encoding="ascii")
+        time.sleep(20)
+        os._exit(0)
+    os.waitpid(child, 0)
+    deadline = time.monotonic() + 2
+    while not Path("/tmp/descendant-ready").is_file():
+        check(time.monotonic() < deadline, "synthetic descendant failed to start")
+        time.sleep(0.01)
+
+
+def sample_files():
+    source = Path("/tmp/attributed")
+    with source.open("w+b") as stream:
+        stream.write(b"x" * (1024 * 1024))
+        stream.flush()
+        duplicate = source.with_name("attributed-link")
+        os.link(source, duplicate)
+        time.sleep(0.45)
+        source.unlink()
+        duplicate.unlink()
+        Path("/tmp/deleted-open").touch()
+        time.sleep(0.45)
+    with Path("/tmp/large-file").open("wb") as stream:
+        try:
+            stream.truncate(8 * 1024**2 + 1)
+        except OSError as exc:
+            check(exc.errno == errno.EFBIG, "unexpected file limit failure")
+        else:
+            raise RuntimeError("regular-file cap failed")
+
+
+def main():
+    case = json.loads(Path("/phase-control.json").read_bytes())["synthetic"]
+    test_boundary()
+    if case in {"Q2-pass", "Q2-fail", "Q5", "Q6-init", "Q6-launcher", "Q7-guardian", "Q7-observer"}:
+        leave_descendant()
+    if case in {"Q3", "Q4", "Q6-init", "Q6-launcher", "Q7-guardian", "Q7-observer"}:
+        time.sleep(20)
+    if case in {"Q2-pass", "Q2-fail", "Q5"}:
+        time.sleep(0.5)  # Give the guardian an observation before PID 1 triggers teardown.
+    if case == "Q8":
+        sample_files()
+    return 7 if case == "Q2-fail" else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

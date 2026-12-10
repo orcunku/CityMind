@@ -15,6 +15,60 @@ NEW_FIXTURES = ("test_external_policy", "test_duplicate_keys", "test_stale_bytec
                 "test_positive_fixture_and_benchmark")
 
 
+# Reviewed Option C fixture definitions in source order.
+OPTION_C_FIXTURE_IDS = (
+    "tests/evidence/test_evidence.py::test_runner_policy_arguments_bind_to_verifier",
+    "tests/evidence/test_evidence.py::test_direct_runner_rejects_before_allocation[missing-policy]",
+    "tests/evidence/test_evidence.py::test_direct_runner_rejects_before_allocation[missing-digest]",
+    "tests/evidence/test_evidence.py::test_direct_runner_rejects_before_allocation[nonhex]",
+    "tests/evidence/test_evidence.py::test_direct_runner_rejects_before_allocation[short]",
+    "tests/evidence/test_evidence.py::test_direct_runner_rejects_before_allocation[uppercase]",
+    "tests/evidence/test_evidence.py::test_direct_runner_rejects_before_allocation[digest]",
+    "tests/evidence/test_evidence.py::test_direct_runner_rejects_before_allocation[inside]",
+    "tests/evidence/test_evidence.py::test_direct_runner_rejects_before_allocation[sibling]",
+    "tests/evidence/test_evidence.py::test_direct_runner_rejects_before_allocation[stale]",
+    "tests/evidence/test_evidence.py::test_direct_runner_rejects_before_allocation[dirty]",
+    "tests/evidence/test_evidence.py::test_direct_runner_rejects_before_allocation[profile-missing]",
+    "tests/evidence/test_evidence.py::test_direct_runner_rejects_before_allocation[profile-different]",
+    "tests/evidence/test_evidence.py::test_direct_runner_rejects_before_allocation[tool-bytes]",
+    "tests/evidence/test_evidence.py::test_direct_runner_rejects_before_allocation[tool-set]",
+    "tests/evidence/test_evidence.py::test_direct_runner_rejects_before_allocation[repo]",
+    "tests/evidence/test_evidence.py::test_direct_runner_rejects_before_allocation[cache]",
+    "tests/evidence/test_evidence.py::test_direct_runner_rejects_before_allocation[state]",
+    "tests/evidence/test_evidence.py::test_direct_runner_rejects_before_allocation[ignored-candidate]",
+    "tests/evidence/test_evidence.py::test_runner_capture_continuity[authorized]",
+    "tests/evidence/test_evidence.py::test_runner_capture_continuity[between-checks]",
+    "tests/evidence/test_evidence.py::test_runner_capture_continuity[post-run]",
+    "tests/evidence/test_evidence.py::test_runner_capture_continuity[direct-mismatch]",
+    "tests/evidence/test_evidence.py::test_profile_driver_checks_unselected_identity_before_allocation",
+    "tests/evidence/test_evidence.py::test_profile_driver_passes_resolved_policy_to_runner",
+    "tests/evidence/test_evidence.py::test_retained_disposition[valid]",
+    "tests/evidence/test_evidence.py::test_retained_disposition[reappeared]",
+    "tests/evidence/test_evidence.py::test_retained_disposition[denied]",
+    "tests/evidence/test_evidence.py::test_retained_disposition[file]",
+    "tests/evidence/test_evidence.py::test_retained_disposition[symlink]",
+    "tests/evidence/test_evidence.py::test_retained_disposition[owner]",
+    "tests/evidence/test_evidence.py::test_retained_disposition[mode]",
+    "tests/evidence/test_evidence.py::test_retained_disposition[contents]",
+    "tests/evidence/test_evidence.py::test_retained_disposition[access-acl]",
+    "tests/evidence/test_evidence.py::test_retained_disposition[default-acl]",
+    "tests/evidence/test_evidence.py::test_retained_disposition[approved-default-acl]",
+    "tests/evidence/test_evidence.py::test_retained_disposition[present-missing]",
+    "tests/evidence/test_evidence.py::test_three_absent_retained_roots[all-absent]",
+    "tests/evidence/test_evidence.py::test_three_absent_retained_roots[third-directory]",
+    "tests/evidence/test_evidence.py::test_three_absent_retained_roots[third-dangling-symlink]",
+    "tests/evidence/test_evidence.py::test_three_absent_retained_roots[third-io-error]",
+    "tests/evidence/test_evidence.py::test_clean_provenance_checkpoint_and_inventory",
+    "tests/evidence/test_evidence.py::test_historical_and_candidate_manifests",
+    "tests/evidence/test_evidence.py::test_starting_directory_inventory[valid]",
+    "tests/evidence/test_evidence.py::test_starting_directory_inventory[missing-existing]",
+    "tests/evidence/test_evidence.py::test_starting_directory_inventory[unexpected-existing]",
+    "tests/evidence/test_evidence.py::test_starting_directory_inventory[missing-historical]",
+    "tests/evidence/test_evidence.py::test_starting_directory_inventory[historical-existing-overlap]",
+    "tests/evidence/test_evidence.py::test_starting_directory_inventory[historical-mount-overlap]",
+    "tests/evidence/test_evidence.py::test_starting_directory_inventory[existing-mount-overlap]",
+)
+
 def build(reference):
     names = [*reference["fixture_ids"], *(
         f"tests/evidence/test_evidence.py::{name}" for name in NEW_FIXTURES
@@ -28,6 +82,9 @@ def build(reference):
                      "extra-coverage", "missing-stream", "bool-exit", "wrong-driver",
                      "nested-field", "invalid-time")
     )
+    names.extend(OPTION_C_FIXTURE_IDS)
+    if len(names) != len(set(names)):
+        raise ValueError("duplicate expected fixture identity")
     environment = {key: value.replace("{state}", "{STATE}") for key, value in reference["payload_env"]}
     templates = {key: list(value) for key, value in reference["templates"].items()}
     templates["isolation"][templates["isolation"].index("-q")] = "-v"

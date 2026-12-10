@@ -1,0 +1,43 @@
+"""Bind the CI regression to the accepted Package 04B.2 I4 inventory."""
+
+import hashlib
+from pathlib import Path
+import xml.etree.ElementTree as ET
+
+import pytest
+
+
+EXPECTED_COUNT = 5054
+# Sorted node IDs, one per line with a final LF. Source is the I4 Owner
+# collection.log (SHA-256 127fa636c657f58d09c6d49fcaf9fd14bc0e09f9408b00ceb82e21fea9e59bc1).
+EXPECTED_SHA256 = "e819c3a9df89f407eaedf4a8326152443883d96a274393a6a20a4ed3734b9854"
+
+
+def pytest_addoption(parser):
+    parser.addoption("--citymind-ci-inventory", type=Path, required=True)
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtestloop(session):
+    identities = [item.nodeid for item in session.items]
+    raw = ("\n".join(sorted(identities)) + "\n").encode("utf-8")
+    with session.config.getoption("--citymind-ci-inventory").open("xb") as stream:
+        stream.write(raw)
+    if (len(identities) != EXPECTED_COUNT or len(set(identities)) != EXPECTED_COUNT
+            or hashlib.sha256(raw).hexdigest() != EXPECTED_SHA256 or session.testsfailed):
+        raise pytest.UsageError("offline regression differs from the accepted I4 inventory")
+    return (yield)
+
+
+def verify_junit(path):
+    suites = ET.parse(path).findall("./testsuite")
+    tests = [case for suite in suites for case in suite.findall("./testcase")]
+    if (len(tests) != EXPECTED_COUNT
+            or any(case.find(name) is not None for case in tests for name in ("error", "failure", "skipped"))):
+        raise SystemExit("offline regression did not pass every accepted identity")
+
+
+if __name__ == "__main__":
+    import sys
+
+    verify_junit(sys.argv[1])

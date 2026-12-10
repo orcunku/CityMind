@@ -1,0 +1,2 @@
+# Install alongside the relevant runtime inputs for offline regression.
+pytest==9.2.0
