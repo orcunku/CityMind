@@ -1,6 +1,7 @@
 """Owner-operated offline R2 validation and terminal evidence receipt."""
 
 import argparse
+import errno
 import json
 import os
 from pathlib import Path
@@ -29,11 +30,17 @@ HEADROOM = 3 * 1024**3
 CLEANUP = 15
 MARGIN = 4 * 1024**2
 HISTORICAL_DIRECTORIES = 63
-STARTING_R2_DIRECTORIES = 7
+STARTING_R2_DIRECTORIES = 8
 VALIDATION_DIRECTORIES = 15
-RETAINED_STARTUP_STATES = (
+ABSENT_RETAINED_STATES = (
     Path("/tmp/citymind-r2-owner.OaPvzIua"), Path("/tmp/citymind-r2-owner.KfVxqZTB"),
 )
+RETAINED_STATES = (Path("/tmp/citymind-r2-capability.y1_m0szn"),)
+HISTORICAL_RETAINED_DIRECTORY_BYTES = 16_384
+HISTORICAL_RETAINED_FILE_BYTES = 0
+DEFAULT_ACL = "system.posix_acl_default"
+# Linux POSIX ACL v2 with only the observed owner, owning group and other entries.
+RETAINED_DEFAULT_ACL = bytes.fromhex("0200000001000700ffffffff04000500ffffffff20000600ffffffff")
 R2_DIRECTORY_LIMIT = STARTING_R2_DIRECTORIES + VALIDATION_DIRECTORIES
 ADJUSTED_DIRECTORY_LIMIT = HISTORICAL_DIRECTORIES + R2_DIRECTORY_LIMIT
 STAGES = (
@@ -66,6 +73,13 @@ def directory_names():
             if path.is_dir() and not path.is_symlink()}
 
 
+def verify_starting_inventory(historical, mounts, existing):
+    if (directory_names() != historical | mounts.keys() | existing
+            or historical & existing or mounts.keys() & (historical | existing)
+            or len(historical) != HISTORICAL_DIRECTORIES or len(existing) != STARTING_R2_DIRECTORIES):
+        raise ValueError("unexpected initial evidence inventory")
+
+
 def logical_bytes(root):
     total = 0
     for directory, _, filenames in os.walk(root, followlinks=False):
@@ -80,24 +94,29 @@ def logical_bytes(root):
 
 
 def retained_state_bytes():
-    def inaccessible(error):
-        raise error
-
+    for root in ABSENT_RETAINED_STATES:
+        try:
+            root.lstat()
+        except OSError as error:
+            if error.errno != errno.ENOENT:
+                raise
+        else:
+            raise ValueError(f"absent retained state reappeared: {root}")
     total = 0
-    for root in RETAINED_STARTUP_STATES:
+    for root in RETAINED_STATES:
         info = root.lstat()
         if (root.resolve() != root or not stat.S_ISDIR(info.st_mode)
-                or stat.S_IMODE(info.st_mode) != 0o700 or info.st_uid != os.getuid()):
+                or stat.S_IMODE(info.st_mode) != 0o700 or (info.st_uid, info.st_gid) != (1000, 1000)
+                or any(root.iterdir())):
             raise ValueError(f"unsafe retained state: {root}")
-        for directory, _, filenames in os.walk(root, followlinks=False, onerror=inaccessible):
-            directory = Path(directory)
-            total += directory.lstat().st_size
-            for name in filenames:
-                item = (directory / name).lstat()
-                if not stat.S_ISREG(item.st_mode):
-                    raise ValueError(f"unexpected retained state entry: {directory / name}")
-                total += item.st_size
+        attrs = set(os.listxattr(root, follow_symlinks=False))
+        if attrs - {DEFAULT_ACL} or (DEFAULT_ACL in attrs and
+                os.getxattr(root, DEFAULT_ACL, follow_symlinks=False) != RETAINED_DEFAULT_ACL):
+            raise ValueError(f"unsafe retained state ACL or xattrs: {root}")
+        total += info.st_size
     return total
+
+
 def budget(historical, mounts, state, *, headroom=0):
     all_dirs = directory_names()
     if not historical | mounts.keys() <= all_dirs:
@@ -116,7 +135,9 @@ def budget(historical, mounts, state, *, headroom=0):
         raise ValueError("disk reserve exhausted")
     return {"raw": len(all_dirs), "adjusted": len(all_dirs) - len(mounts),
             "new": len(new), "bytes": size, "transient_bytes": temporary,
-            "retained_startup_state_bytes": retained}
+            "retained_startup_state_bytes": retained,
+            "historical_retained_directory_bytes": HISTORICAL_RETAINED_DIRECTORY_BYTES,
+            "historical_retained_file_bytes": HISTORICAL_RETAINED_FILE_BYTES}
 
 
 def json_record(directory, name, data):
@@ -413,6 +434,8 @@ def main():
     verify(args.implementation)
     frozen_manifest(args.implementation, args.candidate_sha256)
     policy = load_policy(args.policy, args.policy_sha256, EVIDENCE_ROOT / "incoming", EVIDENCE_ROOT / "receipt")
+    if policy["repo"] != str(ROOT):
+        raise ValueError("policy repository differs from validation repository")
     for profile, expected in policy["identity"].items():
         if provenance(ROOT, profile) != expected:
             raise ValueError("initial candidate or runtime identity changed")
@@ -421,9 +444,7 @@ def main():
     historical = set(json.loads((args.implementation / "historical-directories.json").read_text()))
     mounts = protection_mounts()
     existing = set(json.loads((args.implementation / "starting-r2-directories.json").read_text()))
-    if (directory_names() != historical | mounts.keys() | existing
-            or len(historical) != HISTORICAL_DIRECTORIES or len(existing) != STARTING_R2_DIRECTORIES):
-        parser.exit(1, "unexpected initial evidence inventory\n")
+    verify_starting_inventory(historical, mounts, existing)
     become_subreaper()
     os.close(Pidfd().open(os.getpid()))
     if list(adopted_children()):

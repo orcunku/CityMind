@@ -70,3 +70,25 @@ End assignments with an explicit end-of-assignment marker. Verify receipt throug
 ## Procedure anchors and process receipts
 
 Pin the reviewed procedure via a separately held policy digest before any qualifying run. Identify implementation candidate policies as such and record the independent review separately. Preserve observed child exits and intended writer exits as distinct fields. The terminal receipt writer can attest only to exits it observed. Record historical and operational deviations without altering the original authorization.
+
+## Sequential Option C releases and Markdown Report Handoff Protocol
+
+The Technical Lead defines the scope and releases work in sequence. Codex
+implements within the Owner-approved allowlist. Claude Code performs the
+independent security and evidence review. Antigravity advises independently on
+architecture, logic and threats. The Technical Lead evaluates the evidence and
+the Project Owner authorizes the checkpoint and release.
+
+Require separate releases for implementation, test execution, Git commit,
+successor sealing, qualification and validation. Freeze the final clean commit
+X through independent acceptance. The independent reviewer verifies the exact
+commit and artifacts and recomputes release digests. The Owner obtains those
+digests from the independent Markdown report and supplies them out of band to
+the released invocation. Use zero automatic retries. Preserve state on failure
+and record the blocker before requesting a new release.
+
+Use an exclusive task-specific Markdown report for each handoff. Record the
+assignment, allowed changes, exact identities, commands with observed exit
+statuses, remaining gates and verdict. The Owner transfers the complete report
+through the Markdown Report Delivery Protocol. Preserve earlier reports and
+use a new destination for every release.

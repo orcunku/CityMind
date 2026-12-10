@@ -10,7 +10,7 @@ from pathlib import Path
 import sys
 import tempfile
 
-from provenance import EVIDENCE_ROOT, STARTUP_ENV, verify_evidence_root
+from provenance import EVIDENCE_ROOT, STARTUP_ENV, capture as provenance, verify_evidence_root
 from procedure import load_policy
 from supervision import adopted_children, capture
 from verify_manifest import seal as seal_manifest, sha256
@@ -68,7 +68,8 @@ def seal(directory, identities):
 
 def profile_capture(profile, context, receipt, identities, policy, policy_digest, state):
     argv = [str(PYTHON), "-EB", "-X", f"pycache_prefix={sys.pycache_prefix}",
-            str(receipt / "run_gate.py"), profile, "--context", context, "--state-dir", str(state)]
+            str(receipt / "run_gate.py"), profile, "--context", context, "--state-dir", str(state),
+            "--policy", str(policy), "--policy-sha256", policy_digest]
     status = invoke(receipt, "runner", argv)
     lines = (receipt / "runner.stdout").read_text().splitlines()
     paths = [Path(line.split("=", 1)[1]) for line in lines if line.startswith("EVIDENCE_DIRECTORY=")]
@@ -139,11 +140,16 @@ def main():
         parser.exit(1, "runner startup requires a private cache prefix\n")
     os.umask(0o077)
     verify_evidence_root(EVIDENCE_ROOT)
-    policy = load_policy(args.policy, args.policy_sha256, EVIDENCE_ROOT / "incoming-bundle",
+    policy_path = args.policy.resolve(strict=True)
+    policy = load_policy(policy_path, args.policy_sha256, EVIDENCE_ROOT / "incoming-bundle",
                          EVIDENCE_ROOT / "incoming-receipt")
     approved_drivers = {name: sha256(TOOLS / name) for name in DRIVERS}
     if approved_drivers != policy["drivers"]:
         parser.exit(1, "driver hashes differ from policy\n")
+    if policy["repo"] != str(ROOT) or any(
+        provenance(ROOT, profile) != expected for profile, expected in policy["identity"].items()
+    ):
+        parser.exit(1, "repository provenance differs from policy\n")
     if (args.profile == "network") != (args.network_receipt is not None):
         parser.exit(1, "network profile requires the enclosing receipt directory\n")
     receipt = (args.network_receipt if args.network_receipt else
@@ -155,11 +161,13 @@ def main():
         parser.exit(1, "unsafe receipt directory\n")
     print(f"RECEIPT={receipt}", flush=True)
     identities = snapshot(receipt)
+    if identities != approved_drivers:
+        parser.exit(1, "driver snapshot differs from policy\n")
     if args.profile == "network":
         return network_capture(receipt)
     state = Path(tempfile.mkdtemp(prefix="citymind-i1-state.", dir=Path(sys.pycache_prefix).parent))
     status = profile_capture(args.profile, args.context, receipt, identities,
-                             args.policy, args.policy_sha256, state)
+                             policy_path, args.policy_sha256, state)
     if list(adopted_children()):
         raise RuntimeError("runner descendants remain; retaining private state")
     shutil.rmtree(state)

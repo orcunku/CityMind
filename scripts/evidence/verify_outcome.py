@@ -50,6 +50,13 @@ def verify_outcome(bundle, receipt, policy_path=None, policy_digest=None):
                         if line.startswith("EVIDENCE_DIRECTORY=")]
     if dispatched_paths != [str(bundle)]:
         raise ValueError("receipt does not attest this runner bundle")
+    runner_command = fields(read(receipt / "runner.command.json"),
+                            {"argv": list, "cwd": str, "environment": dict, "started": str})
+    argv = runner_command["argv"]
+    strings(argv)
+    if len(argv) != 14 or argv[10:] != ["--policy", str(Path(policy_path).resolve(strict=True)),
+                                      "--policy-sha256", policy_digest]:
+        raise ValueError("runner invocation differs from policy")
     manifest = bundle / "SHA256SUMS"
     if not manifest.is_file():
         if outer["manifest_sha256"] is not None:
@@ -81,13 +88,9 @@ def verify_outcome(bundle, receipt, policy_path=None, policy_digest=None):
             or json.dumps(provenance["before"], sort_keys=True) != json.dumps(
                 policy["identity"].get(result["profile"]), sort_keys=True)):
         raise ValueError("provenance differs from policy")
-    runner_command = fields(read(receipt / "runner.command.json"),
-                            {"argv": list, "cwd": str, "environment": dict, "started": str})
     python = provenance["before"]["interpreter"]["path"]
     chronology(runner_command["started"], observed["ended"])
-    argv = runner_command["argv"]
-    strings(argv)
-    if (len(argv) != 10 or argv[:3] != [python, "-EB", "-X"]
+    if (argv[:3] != [python, "-EB", "-X"]
             or not re.fullmatch(r"pycache_prefix=/tmp/(?:citymind-r2-owner\.[A-Za-z0-9_]+/)?citymind-r2-cache\.[A-Za-z0-9_]+", argv[3])
             or argv[4:9] != [str(receipt / "run_gate.py"), result["profile"], "--context",
                              provenance["context"], "--state-dir"]

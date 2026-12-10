@@ -1,6 +1,7 @@
 """Fixtures for the I1 evidence tools, independent of application tests."""
 
 import json
+import errno
 import py_compile
 import shlex
 import os
@@ -8,6 +9,7 @@ import tempfile
 from pathlib import Path
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -173,7 +175,8 @@ def synthetic_isolation(tmp_path):
     put(tmp_path, policy_path.name, policy)
     put(bundle, "runner-identity.json", hashes)
     put(receipt, "driver-identities.json", hashes)
-    runner = [str(receipt / "run_gate.py"), "isolation", "--context", "implementation", "--state-dir", state]
+    runner = [str(receipt / "run_gate.py"), "isolation", "--context", "implementation", "--state-dir", state,
+              "--policy", str(policy_path.resolve()), "--policy-sha256", sha256(policy_path)]
     put(receipt, "runner.command.json", {
         "argv": [python, "-EB", "-X", "pycache_prefix=/tmp/citymind-r2-cache.synthetic", *runner],
         "environment": {"PATH": "/usr/bin:/bin", "LC_ALL": "C"}, "cwd": "/repo", "started": WHEN,
@@ -264,6 +267,10 @@ def synthetic_profile(tmp_path, profile):
     for path in bundle.glob("isolation.*"):
         path.unlink()
     put(tmp_path, policy.name, policy_value)
+    runner_record["argv"][-1] = sha256(policy)
+    provenance_record["runner_argv"] = runner_record["argv"][4:]
+    put(receipt, runner_path.name, runner_record)
+    put(bundle, provenance_path.name, provenance_record)
     return bundle, receipt, policy, result, commands
 
 
@@ -369,7 +376,9 @@ def test_fixture_ledger_contract(tmp_path, monkeypatch):
         return subprocess.CompletedProcess(argv, 7)
 
     monkeypatch.setattr(run_gate.subprocess, "run", execute)
-    assert run_gate.run("fixture", "implementation", evidence, state) == 7
+    approved_tools = {name: sha256(TOOLS / name) for name in run_gate.TOOLS}
+    assert run_gate.run("fixture", "implementation", evidence, state,
+                        {"identity": "fixture"}, approved_tools) == 7
     commands = [json.loads(row) for row in (evidence / "commands.jsonl").read_text().splitlines()]
     result = json.loads((evidence / "run-result.json").read_text())
     assert len(calls) == len(commands) == 2
@@ -474,3 +483,341 @@ def test_strict_procedure(tmp_path, case):
         finish_synthetic(bundle, receipt, result, commands)
     with pytest.raises(ValueError):
         verify_outcome(bundle, receipt, policy, digest)
+
+
+def test_runner_policy_arguments_bind_to_verifier(tmp_path):
+    for case in ("legacy", "path", "digest"):
+        directory = tmp_path / case
+        directory.mkdir()
+        bundle, receipt, policy, result, commands = synthetic_isolation(directory)
+        command = json.loads((receipt / "runner.command.json").read_text())
+        if case == "legacy":
+            del command["argv"][10:]
+        elif case == "path":
+            command["argv"][11] = str(directory / "replacement.json")
+        else:
+            command["argv"][13] = "0" * 64
+        provenance = json.loads((bundle / "provenance.json").read_text())
+        provenance["runner_argv"] = command["argv"][4:]
+        put(receipt, "runner.command.json", command)
+        put(bundle, "provenance.json", provenance)
+        finish_synthetic(bundle, receipt, result, commands)
+        with pytest.raises(ValueError, match="runner invocation differs"):
+            verify_outcome(bundle, receipt, policy, sha256(policy))
+
+
+@pytest.fixture
+def runner_startup(tmp_path, monkeypatch):
+    import run_gate
+
+    _, _, policy, _, _ = synthetic_isolation(tmp_path)
+    root = tmp_path / "repo"
+    tools = root / "scripts"
+    tools.mkdir(parents=True)
+    for name in run_gate.TOOLS:
+        (tools / name).write_bytes((TOOLS / name).read_bytes())
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+    cache = tmp_path / "cache"
+    cache.mkdir(mode=0o700)
+    state = tmp_path / "citymind-i1-state.synthetic"
+    state.mkdir(mode=0o700)
+    value = json.loads(policy.read_text())
+    value["repo"] = str(root)
+    value["runners"] = value["drivers"] = {name: sha256(tools / name) for name in run_gate.TOOLS}
+    expected = value["identity"]["fixture"]
+    put(tmp_path, policy.name, value)
+    argv = [str(tools / "run_gate.py"), "fixture", "--context", "implementation",
+            "--state-dir", str(state), "--policy", str(policy), "--policy-sha256", sha256(policy)]
+    startup = SimpleNamespace(argv=argv, executable=sys.executable, version_info=(3, 12, 3),
+                              flags=SimpleNamespace(ignore_environment=True),
+                              dont_write_bytecode=True, pycache_prefix=str(cache))
+    monkeypatch.chdir(root)
+    monkeypatch.setattr(run_gate, "__file__", str(tools / "run_gate.py"))
+    for name, item in {"ROOT": root, "EVIDENCE_ROOT": evidence, "PYTHON": Path(sys.executable),
+                       "sys": startup, "HEADROOM": 0, "STARTUP_ENV": dict(os.environ)}.items():
+        monkeypatch.setattr(run_gate, name, item)
+    monkeypatch.setattr(run_gate, "verify_evidence_root", lambda _: None)
+    monkeypatch.setattr(run_gate, "capture", lambda *_: expected)
+    monkeypatch.setattr(run_gate.signal, "signal", lambda *_: None)
+    monkeypatch.setattr(run_gate.os, "umask", lambda *_: None)
+    return run_gate, startup, evidence, policy, value, expected, state, tools
+
+
+@pytest.mark.parametrize("case", [
+    "missing-policy", "missing-digest", "nonhex", "short", "uppercase", "digest", "inside",
+    "sibling", "stale", "dirty", "profile-missing", "profile-different", "tool-bytes",
+    "tool-set", "repo", "cache", "state",
+])
+def test_direct_runner_rejects_before_allocation(runner_startup, monkeypatch, case):
+    runner, startup, evidence, policy, value, expected, state, tools = runner_startup
+    monkeypatch.setattr(runner, "run", lambda *_: pytest.fail("workload dispatch reached"))
+    if case == "missing-policy":
+        del startup.argv[6:8]
+    elif case == "missing-digest":
+        del startup.argv[8:]
+    elif case in {"nonhex", "short", "uppercase", "digest"}:
+        startup.argv[-1] = {"nonhex": "z" * 64, "short": "a", "uppercase": "A" * 64,
+                            "digest": "0" * 64}[case]
+    elif case == "inside":
+        inside = tools / policy.name
+        inside.write_bytes(policy.read_bytes())
+        startup.argv[7] = str(inside)
+    elif case in {"sibling", "stale"}:
+        observed = {**expected, "head": "1" * 40}
+        if case == "stale":
+            observed["head_tree"] = "2" * 40
+        monkeypatch.setattr(runner, "capture", lambda *_: observed)
+    elif case == "tool-bytes":
+        (tools / "procedure.py").write_text("changed")
+    elif case == "cache":
+        startup.pycache_prefix = None
+    elif case == "state":
+        (state / "unexpected").touch()
+    else:
+        if case == "dirty":
+            value["identity"]["fixture"] = {**expected, "status": [" M candidate"]}
+        elif case == "profile-missing":
+            del value["identity"]["fixture"]
+        elif case == "profile-different":
+            value["identity"]["fixture"] = {**expected, "candidates": {"other": "a" * 64}}
+        elif case == "tool-set":
+            del value["runners"]["procedure.py"]
+        elif case == "repo":
+            value["repo"] = "/another-repo"
+        put(policy.parent, policy.name, value)
+        startup.argv[-1] = sha256(policy)
+    with pytest.raises(SystemExit) as failure:
+        runner.main()
+    assert failure.value.code == (2 if case.startswith("missing-") else 1)
+    assert not list(evidence.iterdir())
+
+
+@pytest.mark.parametrize("case", ["authorized", "between-checks", "post-run", "direct-mismatch"])
+def test_runner_capture_continuity(runner_startup, monkeypatch, case):
+    runner, startup, evidence, _, value, expected, state, _ = runner_startup
+    startup.argv[1] = "isolation"
+    expected = value["identity"]["isolation"]
+    changed = {**expected, "head": "1" * 40}
+    calls = []
+
+    def dispatch(argv, **kwargs):
+        calls.append(argv)
+        Path(argv[9]).write_text("preflight=PASS\n")
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(runner.subprocess, "run", dispatch)
+    if case == "direct-mismatch":
+        with pytest.raises(ValueError, match="provenance differs"):
+            runner.run("isolation", "implementation", evidence, state, changed, value["runners"])
+        assert not calls and not list(evidence.iterdir())
+        return
+    snapshots = iter({
+        "authorized": [expected, expected, expected],
+        "between-checks": [expected, changed],
+        "post-run": [expected, expected, changed],
+    }[case])
+    monkeypatch.setattr(runner, "capture", lambda *_: next(snapshots))
+    if case == "between-checks":
+        with pytest.raises(SystemExit) as failure:
+            runner.main()
+        assert failure.value.code == 1
+        assert not calls
+        return
+    assert runner.main() == (0 if case == "authorized" else 1)
+    (created,) = evidence.iterdir()
+    verify(created)
+    record = json.loads((created / "provenance.json").read_text())
+    result = json.loads((created / "run-result.json").read_text())
+    assert record["runner_argv"] == startup.argv
+    assert len(calls) == 1
+    assert result["integrity"] is (case == "authorized")
+
+
+def test_profile_driver_checks_unselected_identity_before_allocation(runner_startup, monkeypatch):
+    _, _, evidence, policy, value, _, _, tools = runner_startup
+    import validate_r1
+
+    monkeypatch.setattr(validate_r1, "EVIDENCE_ROOT", evidence)
+    monkeypatch.setattr(validate_r1, "ROOT", Path(value["repo"]))
+    monkeypatch.setattr(validate_r1, "TOOLS", tools)
+    monkeypatch.setattr(validate_r1, "DRIVERS", tuple(value["drivers"]))
+    monkeypatch.setattr(validate_r1, "verify_evidence_root", lambda _: None)
+    monkeypatch.setattr(validate_r1, "STARTUP_ENV", dict(os.environ))
+    monkeypatch.setattr(validate_r1, "sys", SimpleNamespace(
+        argv=["validate_r1", "fixture", "--context", "implementation", "--policy", str(policy),
+              "--policy-sha256", sha256(policy)],
+        flags=SimpleNamespace(ignore_environment=True), dont_write_bytecode=True,
+        pycache_prefix=str(policy.parent / "cache"),
+    ))
+    def capture(_, profile):
+        identity = value["identity"][profile]
+        return {**identity, "head": "1" * 40} if profile == "benchmark" else identity
+
+    monkeypatch.setattr(validate_r1, "provenance", capture)
+    with pytest.raises(SystemExit) as failure:
+        validate_r1.main()
+    assert failure.value.code == 1
+    assert not list(evidence.iterdir())
+
+
+@pytest.mark.parametrize("case", ["valid", "reappeared", "denied", "file", "symlink",
+                                  "owner", "mode", "contents", "access-acl", "default-acl"])
+def test_retained_disposition(tmp_path, monkeypatch, case):
+    import validate_r2
+
+    absent = tmp_path / "absent"
+    present = tmp_path / "present"
+    present.mkdir(mode=0o700)
+    original_lstat = Path.lstat
+    size = original_lstat(present).st_size
+    if case == "reappeared":
+        absent.mkdir()
+    elif case == "file":
+        present.rmdir()
+        present.touch()
+    elif case == "symlink":
+        present.rmdir()
+        present.symlink_to(tmp_path, target_is_directory=True)
+    elif case == "mode":
+        present.chmod(0o755)
+    elif case == "contents":
+        (present / "entry").touch()
+
+    def lstat(path, *args, **kwargs):
+        if path == absent and case == "denied":
+            raise PermissionError(errno.EACCES, "denied")
+        info = original_lstat(path, *args, **kwargs)
+        if path == present:
+            return SimpleNamespace(st_mode=info.st_mode, st_size=info.st_size,
+                                   st_uid=1001 if case == "owner" else 1000, st_gid=1000)
+        return info
+
+    monkeypatch.setattr(Path, "lstat", lstat)
+    monkeypatch.setattr(validate_r2, "ABSENT_RETAINED_STATES", (absent,))
+    monkeypatch.setattr(validate_r2, "RETAINED_STATES", (present,))
+    attrs = {"access-acl": ["system.posix_acl_access"], "default-acl": [validate_r2.DEFAULT_ACL]}
+    monkeypatch.setattr(validate_r2.os, "listxattr", lambda *_, **__: attrs.get(case, []))
+    monkeypatch.setattr(validate_r2.os, "getxattr", lambda *_, **__: b"unapproved")
+    if case == "valid":
+        assert validate_r2.retained_state_bytes() == size
+    else:
+        with pytest.raises((ValueError, PermissionError)):
+            validate_r2.retained_state_bytes()
+
+
+def test_clean_provenance_checkpoint_and_inventory(tmp_path, monkeypatch):
+    import provenance
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git_environment = {
+        "PATH": "/usr/bin:/bin", "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_AUTHOR_NAME": "Fixture",
+        "GIT_AUTHOR_EMAIL": "fixture@example.invalid", "GIT_COMMITTER_NAME": "Fixture",
+        "GIT_COMMITTER_EMAIL": "fixture@example.invalid",
+    }
+
+    def git(*args):
+        return subprocess.check_output(["/usr/bin/git", *args], cwd=repo, env=git_environment).strip()
+
+    for name in ("src", "tests/evidence", "scripts/evidence", "docs"):
+        (repo / name).mkdir(parents=True, exist_ok=True)
+    (repo / ".gitignore").write_text("scripts/evidence/ignored.py\n")
+    for name in ("EVIDENCE_ENGINEERING_RUNBOOK", "AGENT_ENGINEERING_PROTOCOL", "PACKAGE_04_OPEN_FINDINGS_REGISTER"):
+        (repo / "docs" / f"{name}.md").touch()
+    (repo / "tests/evidence/test_evidence.py").touch()
+    candidate = repo / "scripts/evidence/tool.py"
+    candidate.write_text("original")
+    baseline = tmp_path / "source-test.sha256"
+    files = []
+    for index in range(415):
+        file = repo / "src" / f"source_{index}.py"
+        file.touch()
+        files.append(f"{sha256(file)}  {file.relative_to(repo)}\n")
+    baseline.write_text("".join(files))
+    monkeypatch.setattr(provenance, "BASELINE", baseline)
+    monkeypatch.setattr(provenance, "BASELINE_DIGEST", sha256(baseline))
+    monkeypatch.setattr(provenance, "STARTUP_ENV", git_environment)
+    hash_file = provenance.sha256
+    monkeypatch.setattr(provenance, "sha256", lambda p: (
+        "0" * 64 if str(p) in ("/usr/bin/unshare", "/bin/bash", "/usr/sbin/ip", "/usr/bin/readlink")
+        else hash_file(p)
+    ))
+    git("init", "--initial-branch", provenance.PINNED_BRANCH)
+    git("add", ".")
+    git("commit", "-m", "baseline")
+    git("commit", "--allow-empty", "-m", "approved")
+    approved = provenance.capture(repo, "fixture")
+    git("commit", "--amend", "-m", "same-tree sibling")
+    sibling = provenance.capture(repo, "fixture")
+    assert sibling["head_tree"] == approved["head_tree"]
+    assert sibling["head"] != approved["head"]
+    assert sibling["candidates"] == approved["candidates"]
+
+    candidate.write_text("changed")
+    with pytest.raises(ValueError, match="worktree"):
+        provenance.capture(repo, "fixture")
+    git("add", str(candidate))
+    with pytest.raises(ValueError, match="staged"):
+        provenance.capture(repo, "fixture")
+    git("restore", "--staged", str(candidate))
+    candidate.write_text("original")
+    untracked = repo / "untracked"
+    untracked.touch()
+    with pytest.raises(ValueError, match="worktree"):
+        provenance.capture(repo, "fixture")
+    untracked.unlink()
+    (candidate.parent / "ignored.py").touch()
+    observed = provenance.capture(repo, "fixture")
+    assert observed["status"] == []
+    assert set(observed["candidates"]) - set(sibling["candidates"]) == {"scripts/evidence/ignored.py"}
+    git("branch", "-m", "wrong-branch")
+    with pytest.raises(ValueError, match="branch"):
+        provenance.capture(repo, "fixture")
+
+
+def test_historical_and_candidate_manifests(tmp_path, monkeypatch):
+    import validate_r2
+
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+    predecessor = evidence / "predecessor"
+    predecessor.mkdir(mode=0o700)
+    implementation = tmp_path / "implementation"
+    implementation.mkdir()
+    source = tmp_path / "checkout"
+    source.mkdir()
+    put(predecessor, "payload", "sealed")
+    reseal(predecessor)
+    put(implementation, "historical-manifests.json", {"predecessor": sha256(predecessor / "SHA256SUMS")})
+    put(implementation, "unsealed-identities.json", {})
+    put(source, "candidate", "implementation")
+    put(implementation, "candidate-final.sha256", f"{sha256(source / 'candidate')}  candidate\n")
+    monkeypatch.setattr(validate_r2, "EVIDENCE_ROOT", evidence)
+    monkeypatch.setattr(validate_r2, "ROOT", source)
+    validate_r2.verify_historical(implementation)
+    manifest = implementation / "candidate-final.sha256"
+    assert validate_r2.frozen_manifest(implementation, sha256(manifest)) == {
+        "candidate": sha256(source / "candidate")
+    }
+    with pytest.raises(ValueError, match="manifest digest mismatch"):
+        validate_r2.frozen_manifest(implementation, "0" * 64)
+    put(predecessor, "payload", "sealeD")
+    with pytest.raises(ValueError, match="payload"):
+        validate_r2.verify_historical(implementation)
+
+
+def test_starting_directory_inventory(tmp_path, monkeypatch):
+    import validate_r2
+
+    historical = {f"historical-{index}" for index in range(63)}
+    starting = {f"r2-{index}" for index in range(8)}
+    monkeypatch.setattr(validate_r2, "EVIDENCE_ROOT", tmp_path)
+    for name in historical | starting:
+        (tmp_path / name).mkdir()
+    validate_r2.verify_starting_inventory(historical, {}, starting)
+    with pytest.raises(ValueError, match="initial evidence inventory"):
+        validate_r2.verify_starting_inventory(historical, {}, starting - {"r2-0"})
+    with pytest.raises(ValueError, match="initial evidence inventory"):
+        validate_r2.verify_starting_inventory(historical, {}, (starting - {"r2-0"}) | {"unknown"})

@@ -58,3 +58,67 @@ Linux lifecycle supervision depends on procfs identity, pidfds and child subreap
 Use the exact reviewed Owner handoff invocation for the successor. Its enclosing command runs in a newly created network namespace with no external interfaces or routes. Payloads retain their nested preflight checks. The Owner capability preflight is contextual input. The nested transition and lifecycle outcomes still require the one authorized validation sequence.
 
 A single network receipt also retains enclosing observed driver exits, so eight workloads require fifteen directories. The terminal writer records its own intended exit. The invoking Bash observes the actual terminal writer exit and records it in the separate validation exit report. Seven R2 directories are already consumed, including the three failed-attempt directories, leaving fifteen within the cumulative 22-directory and 30 MiB budgets. The Owner recovery validation has 1,620 seconds including cleanup and finalization. Both retained failed-startup roots remain in transient accounting. Use the sealed Owner capability procedure before seeking release of the full validation. It qualifies the selected native or libc pidfd backend inside the actual Owner context without running validation profiles. The enclosing driver checks cumulative evidence and private-state usage after sealing the terminal receipt. The exit reporter checks the shared deadline and the disk reserve after cleanup and report synchronization. Only the four exact verified read-only protection mounts may be excluded from inventory counts.
+
+## ADR-P04B3-001 and Amendment 01
+
+The Owner approved minimal Option C for Package 04B.3 I1 R2, the historical
+retained-state disposition, and a one-time increase of the R2 managed directory
+cap from 22 to 23. Implementation Release 02 permits these nine repository files:
+
+- `scripts/evidence/provenance.py`
+- `scripts/evidence/validate_r1.py`
+- `scripts/evidence/validate_r2.py`
+- `scripts/evidence/run_gate.py`
+- `scripts/evidence/verify_outcome.py`
+- `tests/evidence/test_evidence.py`
+- `docs/EVIDENCE_ENGINEERING_RUNBOOK.md`
+- `docs/PACKAGE_04_OPEN_FINDINGS_REGISTER.md`
+- `docs/AGENT_ENGINEERING_PROTOCOL.md`
+
+Generate the version-2 candidate policy at clean commit X on
+`wip/package-04-reliability`. Freeze that commit through independent acceptance.
+The independent reviewer recomputes policy and artifact hashes, compares the
+policy identities with Git and candidate bytes at X, and reports the verified
+digests. The Owner checks X and supplies the digests from the independent report
+to the released invocation. The policy digest authenticates bytes against that
+external authorization. Live gates require exact commit, tree, branch, status,
+baseline, candidate and tool identities. The worktree and index must be clean.
+A sibling commit with the same tree has a different identity.
+
+The Owner invocation passes the policy digest through the wrapper, validation
+driver and profile driver to the runner. Direct runner invocations require the
+same external authority chain and explicit `--policy` and `--policy-sha256`.
+The profile driver checks all profiles before allocating receipts. The runner
+checks its executing tool snapshot and selected profile before allocating
+evidence, recaptures provenance before dispatch, and verifies continuity after
+execution. The verifier binds the runner's 14-element invocation to the
+canonical policy path and digest. Historical semantic verification uses the
+original receipt's verifier snapshot and original policy digest. Preserve the
+predecessor, its failure report, manifests, payloads and unsealed inventories.
+
+The Owner attests absence of `/tmp/citymind-r2-owner.OaPvzIua` and
+`/tmp/citymind-r2-owner.KfVxqZTB`. Both require ENOENT. Preserve the historical
+16,384 directory bytes and zero file bytes in accounting. The retained root
+`/tmp/citymind-r2-capability.y1_m0szn` must remain a real, empty 0700 directory
+owned by UID:GID 1000:1000. An access ACL or unapproved xattr fails the check.
+The permitted inherited default ACL has the observed base owner, owning-group
+and other entries. It governs inheritance, and the empty root's current access
+is governed by its mode. Do not populate the root. Charge its actual directory
+bytes to transient use, currently 4,096. Include it in Owner-context process
+clearance during successor qualification. Restart evidence supports a restart
+hypothesis. The exact deletion mechanism remains unresolved.
+
+The current managed inventory is 70 directories, including 63 historical and
+seven R2. The separately released successor consumes the eighth starting R2
+directory, leaving 15 for validation. The maximum is 86 adjusted, or 90 raw
+with four independently verified mounts. Keep the 30 MiB evidence, 500 MiB
+transient, 4 MiB safety margin, 3 GiB disk reserve, 8 MiB per file and 1,620-second
+validation allocation.
+
+The successor must authenticate its disposition and predecessor supersession
+records through the Owner-pinned bundle manifest. Check exclusive destinations,
+pure hashes before imports, the pinned policy and exact identity, inventory,
+retained roots and process clearance before allocating qualification state.
+Record any failure through the exclusive report and preserve state. The Owner
+issues separate implementation, test, commit, seal, qualification and
+validation releases. Use zero automatic retries.
