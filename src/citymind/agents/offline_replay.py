@@ -135,7 +135,8 @@ def _ground(state: _ReplayState, provider: LLMProvider) -> _GroundingState:
 
 def _receipt(state: _ReplayState) -> _ReplayReceipt:
     budget = get_active_budget()
-    assert budget is not None
+    if budget is None:
+        raise RuntimeError("Replay receipt requires an active runtime budget")
     snapshot = budget.snapshot()
     return {
         "execution_mode": "offline_fixture_replay",

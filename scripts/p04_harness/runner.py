@@ -293,7 +293,7 @@ def publish(path, raw):
     require(len(raw) <= PER_FILE, "output artifact is too large")
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
     directory = os.open(path.parent, flags)
-    stage = "." + path.name + ".pending"
+    stage = f".{path.name}.{os.urandom(16).hex()}.pending"
     try:
         fd = os.open(stage, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
                      0o600, dir_fd=directory)
@@ -349,6 +349,12 @@ def secure_cleanup(path, identity):
         os.close(parent)
 
 
+def capture_network_evidence(scratch):
+    raw, _ = bounded_read(scratch / "network.log", MIB)
+    require(raw, "offline preflight evidence is empty")
+    return raw
+
+
 def run_phase(args, doc, baseline, kernel, phase, scratch_root, output, storage, order, case=None):
     start = time.monotonic()
     case_seconds = 4 if case in {"Q3", "Q4"} else 12
@@ -375,10 +381,12 @@ def run_phase(args, doc, baseline, kernel, phase, scratch_root, output, storage,
                    "inventory": doc["inventory"], "ledger": str(STATE / "ledger.json")}
     control_bytes = encode(content)
     control.write_bytes(control_bytes)
+    control_identity = baseline.identity(control.lstat())
     parent = kernel.namespace_identifiers()
     stdout = bytearray()
     stderr = bytearray()
     ready = terminal = init_pid = init_fd = scratch_mount = None
+    network = None
     caused_death = None
     descendants = {}
     observed_deleted_open = False
@@ -473,6 +481,7 @@ def run_phase(args, doc, baseline, kernel, phase, scratch_root, output, storage,
                             storage.sample(init_pid=init_pid, scratch_mount=scratch_mount)
                             require(time.monotonic() < deadline and not pidfd_dead(init_fd),
                                     "init unavailable before permit")
+                            network = capture_network_evidence(scratch)
                             if case in {"Q7-guard-before", "Q7-observer-before"}:
                                 publish(output / f"{case}.armed.json", encode({
                                     "guardian": os.getpid(), "init": init_pid,
@@ -521,7 +530,9 @@ def run_phase(args, doc, baseline, kernel, phase, scratch_root, output, storage,
                 for suffix, raw in (("stdout", stdout), ("stderr", stderr)):
                     publish(output / f"{case or phase}.{suffix}", raw[:MIB])
     if case:
-        require(bounded_read(control, MIB)[0] == control_bytes, "synthetic protected sentinel changed")
+        payload, info = bounded_read(control, MIB)
+        require(payload == control_bytes and baseline.identity(info) == control_identity,
+                "synthetic protected sentinel changed")
         if case in {"Q1", "Q2-pass", "Q5", "Q8", "Q9"}:
             require(launcher_status == 0 and terminal == {"pytest_exit": 0}, "synthetic success case failed")
         if case == "Q2-fail":
@@ -533,7 +544,7 @@ def run_phase(args, doc, baseline, kernel, phase, scratch_root, output, storage,
             require(observed_deleted_open, "deleted-open synthetic allocation was not sampled")
         if case in {"Q2-pass", "Q2-fail", "Q5"}:
             require(descendants, "synthetic descendants were not observed before teardown")
-        network, _ = bounded_read(scratch / "network.log", MIB)
+        require(network is not None, "missing pre-permit network evidence")
         network_artifact = publish(output / f"{case}.network.log", network)
         return {"case": case, "launcher_exit": launcher_status, "worker": terminal,
                 "network": network_artifact,
@@ -544,7 +555,7 @@ def run_phase(args, doc, baseline, kernel, phase, scratch_root, output, storage,
             f"{phase} did not exit cleanly (launcher={launcher_status}, init={terminal})")
     raw, observed = ledger(private_state / "ledger.json", content, phase, order)
     artifacts = [publish(output / f"{phase}.ledger.json", raw)]
-    network, _ = bounded_read(scratch / "network.log", MIB)
+    require(network is not None, "missing pre-permit network evidence")
     artifacts.append(publish(output / f"{phase}.network.log", network))
     for suffix in ("stdout", "stderr"):
         payload, info = bounded_read(output / f"{phase}.{suffix}", MIB)
@@ -605,7 +616,9 @@ def verify_qualification(doc):
             and observed["code"] == doc["code"] and observed["status"] == "Q1_TO_Q9_OBSERVATIONS"
             and [case["case"] for case in observed["cases"]] == cases
             and observed["start"] < observed["published"] <= observed["deadline"]
-            and observed["deadline"] - observed["start"] == 150,
+            and type(observed["qualification_seconds"]) is int
+            and observed["qualification_seconds"] == 150
+            and abs(observed["deadline"] - observed["start"] - 150) <= 1e-6,
             "independent receipt is not bound to complete qualification observations")
 
 
@@ -804,6 +817,7 @@ def qualify(args, doc, baseline, kernel):
         publish(output / "qualification-observations.json", encode({
             "schema": 1, "code": doc["code"], "cases": cases, "status": "Q1_TO_Q9_OBSERVATIONS",
             "start": start, "deadline": args.deadline, "published": time.monotonic(),
+            "qualification_seconds": doc["qualification_seconds"],
         }))
         require(time.monotonic() < args.deadline, "synthetic qualification time exceeded")
     finally:

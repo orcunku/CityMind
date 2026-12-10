@@ -197,7 +197,7 @@ def install_seccomp():
         # Unix socketpairs stay internal. Disallow opening pathname sockets
         # from a read-only bind, which otherwise could reach a host service.
         for family in (1, 16, 17, 40):  # AF_UNIX, AF_NETLINK, AF_PACKET, AF_VSOCK
-            deny("socket", argument=Argument(0, 4, family, 0))  # SCMP_CMP_EQ
+            deny("socket", argument=Argument(0, 7, 0xffffffff, family))  # SCMP_CMP_MASKED_EQ
         require(lib.seccomp_load(ctx) == 0, "cannot install worker seccomp")
     finally:
         lib.seccomp_release(ctx)

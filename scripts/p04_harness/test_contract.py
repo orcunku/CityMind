@@ -25,6 +25,34 @@ class Contract(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
 
+    def test_network_evidence_uses_pre_permit_bytes(self):
+        path = self.root / "network.log"
+        path.write_bytes(b"trusted preflight")
+        captured = RUNNER["capture_network_evidence"](self.root)
+        path.write_bytes(b"worker rewrite")
+        RUNNER["publish"](self.root / "published.log", captured)
+        self.assertEqual((self.root / "published.log").read_bytes(), b"trusted preflight")
+
+    def test_socket_filter_uses_kernel_family_width(self):
+        from unittest.mock import Mock, patch
+
+        kernel = runpy.run_path(str(HERE / "containment.py"))
+        library = Mock()
+        library.seccomp_syscall_resolve_name.side_effect = lambda name: 1 if name == b"socket" else 2
+        socket_rules = []
+
+        def record(context, action, syscall, count, argument):
+            if syscall == 1:
+                rule = argument._obj
+                socket_rules.append(tuple(getattr(rule, field) for field, _ in rule._fields_))
+            return 0
+
+        library.seccomp_rule_add_array.side_effect = record
+        library.seccomp_load.return_value = 0
+        with patch("ctypes.CDLL", return_value=library):
+            kernel["install_seccomp"]()
+        self.assertEqual(socket_rules, [(0, 7, 0xffffffff, family) for family in (1, 16, 17, 40)])
+
     def test_terminal_ledger_rejects_bad_outcomes(self):
         approved = {"inventory": ["tests/evidence/test_evidence.py::test_case"], "configuration": {"root": "/test"}}
         case = approved["inventory"][0]
@@ -64,7 +92,12 @@ class Contract(unittest.TestCase):
         self.assertEqual(result["sha256"], hashlib.sha256(b"sentinel").hexdigest())
         with self.assertRaises(FileExistsError):
             RUNNER["publish"](path, b"replacement")
+        with self.assertRaises(FileExistsError):
+            RUNNER["publish"](path, b"second attempt")
         self.assertEqual(path.read_bytes(), b"sentinel")
+        staged = list(self.root.glob(".result.*.pending"))
+        self.assertCountEqual([item.read_bytes() for item in staged], [b"replacement", b"second attempt"])
+        self.assertTrue(all(item.stat().st_nlink == 1 for item in staged))
 
     def test_cleanup_refuses_unknown_directory_identity(self):
         target = self.root / "private"
