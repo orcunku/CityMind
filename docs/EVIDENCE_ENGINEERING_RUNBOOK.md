@@ -274,3 +274,29 @@ even if the environments used the same internal prefix.
 A local synthetic wheel control proved the verification path in two empty
 virtual environments. The test did not resolve CityMind profiles, prove
 Gemini absence in an official clean install, or qualify interpreter parity.
+
+### Verified local image construction
+
+Stage the reviewed Linux amd64 base as a local OCI layout. Obtain its approved
+manifest SHA-256 and exact CPython patch version independently. Stage each
+runtime profile outside the checkout with exactly `profile.lock`,
+`wheel-manifest.json` and `wheels/`. Verify alignment against the test union
+before building. Restrict the staged directories to the approved caller
+during verification and build.
+
+```bash
+bash scripts/build_verified_images.sh "$base_layout" "$base_manifest_sha256" \
+  "$python_version" "$api_profile" "$api_wheel_manifest_sha256" \
+  "$dashboard_profile" "$dashboard_wheel_manifest_sha256"
+```
+
+The build uses two local BuildKit contexts and installs each complete
+hash-checked profile in a dedicated stage with networking disabled. Both
+images use the same staged base. The installer verifies the Python version,
+distribution inventory and dependency consistency. Build metadata and local
+image config IDs go to a new directory under `CITYMIND_BUILD_EVIDENCE_PARENT`
+or `/tmp`. Capture the enclosing command, streams and exit in the evidence
+ledger. Smoke checks the built image IDs against the running containers.
+Capture final OCI manifests, image-wide SBOMs and scans separately. The
+ordinary Compose CI jobs are development checks. Hosted qualification needs
+the same approved profile artifacts and the independent release.

@@ -11,7 +11,6 @@ ALLOWED_VALUES = MappingProxyType({
     "provider": frozenset({
         "groq",
         "mock",
-        "gemini",
         "openaq",
         "open_meteo",
         "izmir_municipality",

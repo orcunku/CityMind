@@ -7,7 +7,7 @@ services:
       context: .
       dockerfile: Dockerfile.api
 
-    image: citymind-api:local
+    image: ${CITYMIND_API_IMAGE:-citymind-api:local}
 
     environment:
       CITYMIND_API_VIEWER_KEY: "${CITYMIND_API_VIEWER_KEY:?Viewer key required}"
@@ -49,7 +49,7 @@ services:
       context: .
       dockerfile: Dockerfile.dashboard
 
-    image: citymind-dashboard:local
+    image: ${CITYMIND_DASHBOARD_IMAGE:-citymind-dashboard:local}
 
     environment:
       CITYMIND_DASHBOARD_API_URL: "http://api:8000"

@@ -20,3 +20,9 @@ src/citymind/**
 !.streamlit/
 .streamlit/*
 !.streamlit/config.toml
+
+# Only the two dependency verification inputs are needed in the build.
+!scripts/
+scripts/*
+!scripts/verify_supply_chain.py
+!scripts/install_verified_profile.sh

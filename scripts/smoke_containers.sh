@@ -40,7 +40,13 @@ trap cleanup EXIT
 "${compose[@]}" up --no-build --pull never --wait --wait-timeout 120
 for service in api dashboard; do
     container=$("${compose[@]}" ps -q "$service")
-    docker inspect --format '{{.Image}}' "$container"
+    actual_image=$(docker inspect --format '{{.Image}}' "$container")
+    printf '%s image %s\n' "$service" "$actual_image"
+    variable="CITYMIND_${service^^}_IMAGE_ID"
+    if [[ -v "$variable" && $actual_image != "${!variable}" ]]; then
+        printf '%s image identity changed before smoke\n' "$service" >&2
+        exit 1
+    fi
     "${compose[@]}" exec -T "$service" python - <<'PY'
 import errno
 import socket

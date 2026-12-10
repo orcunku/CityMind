@@ -232,6 +232,7 @@ def main():
     parser.add_argument("--wheelhouse", required=True, type=Path)
     parser.add_argument("--installed", action="append", type=Path, default=[])
     parser.add_argument("--image-digest")
+    parser.add_argument("--expected-profile", help="reject artifacts intended for a different profile")
     parser.add_argument("--repeated-install", action="append", nargs=2, metavar=("ROOT", "SITE"),
                         help="independent install root and site-packages (provide exactly twice)")
     parser.add_argument("--aligned-profile", action="append", nargs=3, metavar=("LOCK", "MANIFEST", "PIN"),
@@ -241,6 +242,8 @@ def main():
     try:
         require(not args.image_digest or args.installed, "image SBOM requires the installed profile inventory")
         manifest = pins(args.wheel_manifest, args.wheel_manifest_sha256, args.lock)
+        if args.expected_profile:
+            require(manifest["profile"] == args.expected_profile, "wheel manifest profile mismatch")
         verify_lock(args.lock, manifest["packages"])
         verify_wheels(args.wheelhouse, manifest["packages"])
         if args.installed:
