@@ -15,6 +15,6 @@ verify=(python -ISB /build/verify_supply_chain.py
 "${verify[@]}" --sbom /tmp/citymind-selected-wheels.json
 python -m venv --without-pip /opt/venv
 python -m pip --isolated --python /opt/venv install --no-index --require-hashes \
-    --only-binary=:all: --no-compile --find-links /verified/wheels -r /verified/profile.lock
+    --only-binary=:all: --no-deps --no-compile --find-links /verified/wheels -r /verified/profile.lock
 python -m pip --isolated --python /opt/venv check
 "${verify[@]}" --installed "$site" --sbom /tmp/citymind-installed-wheels.json

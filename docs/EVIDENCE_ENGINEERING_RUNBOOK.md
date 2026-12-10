@@ -300,3 +300,56 @@ ledger. Smoke checks the built image IDs against the running containers.
 Capture final OCI manifests, image-wide SBOMs and scans separately. The
 ordinary Compose CI jobs are development checks. Hosted qualification needs
 the same approved profile artifacts and the independent release.
+
+### Reproducing the Package 04 lock and image candidate
+
+The Linux amd64 CPython 3.12.16 profiles are under
+`requirements/locks/linux-amd64-cp312/`. The immutable Bookworm base manifest
+is `sha256:1475c4f5b6bcb7d35e57661d6f5d7429ec4041275633c15f2b49350ac898276d`.
+The base bundles pip 25.0.1. Its bootstrap wheel SHA-256 is
+`c46efd13b6aa8279f33f2864459c8ce587ea6a1a59ee20de055868d8f7688f7f`.
+The runtime stages remove the installer and bundled bootstrap after copying
+the verified dependency closure from the builder.
+
+Use uv 0.13.13 at wheel SHA-256
+`282acd989aab172885143c209d8ecf3b5cce1d38a8756f243567853039f26dde` to compile
+the union and constrain both runtime profiles from that union. The reviewed
+resolution used `--python-version 3.12.16`,
+`--python-platform x86_64-manylinux_2_36`, `--only-binary=:all:`,
+`--generate-hashes`, `--no-header`, `--no-annotate`,
+`--exclude-newer 2026-12-10T19:58:00Z` and the official PyPI index.
+Verify the selected wheels against the four committed manifests before
+installing with pip. Retain the Python distribution and RECORD comparisons
+from two fresh installs at the same in-container prefix. Evaluation inputs
+remain separate from the API, dashboard, regression and security tooling
+profiles.
+
+The I4 regression uses a dedicated test compiler image based on the approved
+Bookworm manifest. Download the compiler closure from the signed Debian
+archives, compare all package bytes with `test-compiler.sha256`, and install
+the closure in a network-disabled build. The compiler layer supplies the
+existing native SQLite crash fixtures. Runtime images omit that layer.
+
+The dashboard uses a dedicated named volume for its structured audit records.
+Authenticated API smoke verifies both operator and viewer history reads and
+anonymous rejection. The synthetic dashboard smoke verifies its private
+audit output. Both containers retain read-only roots, capability drops, PID
+limits and the smoke network restrictions.
+
+CI uses the four hashed locks and the exact wheel selections, builds images
+against the same base, and emits the regression inventory and JUnit results,
+OCI digest verification records, image SBOMs and vulnerability results.
+The vulnerability gates preserve findings and return failure when findings
+are present. RISK-001 and the production release blocker remain open.
+
+The locked regression container uses a dedicated executable tmpfs for the
+native crash fixtures. `TMPDIR` and pytest's `--basetemp` both point into
+that mount, so replay can verify its synthetic evidence is within temporary
+storage and outside the checkout. `/tmp` retains `noexec`. The locked test
+profile uses its own temporary virtual environment and the runner removes
+that installation when it exits.
+
+The published Debian archive can change after the compiler closure is
+frozen. Keep an authenticated copy of the exact `.deb` files for independent
+reproduction. If the hosted archive returns different artifacts, the pinned
+comparison must fail before building the test compiler image.

@@ -56,6 +56,9 @@ services:
       CITYMIND_DASHBOARD_AUTH_MODE: "local"
       CITYMIND_API_VIEWER_KEY: "${CITYMIND_API_VIEWER_KEY:?Viewer key required}"
 
+    volumes:
+      - citymind_dashboard_audit:/app/data/audit
+
     ports:
       - "127.0.0.1:8502:8501"
 
@@ -94,3 +97,6 @@ volumes:
   citymind_data:
     name: citymind_data
     external: true
+
+  citymind_dashboard_audit:
+    name: citymind_dashboard_audit

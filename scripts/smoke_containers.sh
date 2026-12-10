@@ -20,6 +20,8 @@ volumes:
   citymind_data:
     external: false
     name: ${COMPOSE_PROJECT_NAME}_data
+  citymind_dashboard_audit:
+    name: ${COMPOSE_PROJECT_NAME}_dashboard_audit
 YAML
 
 compose=(docker compose --env-file /dev/null --project-directory "$scratch"
@@ -47,6 +49,15 @@ for service in api dashboard; do
         printf '%s image identity changed before smoke\n' "$service" >&2
         exit 1
     fi
+    docker inspect --format '{{json .HostConfig}}' "$container" | python3 -c '
+import json
+import sys
+config = json.load(sys.stdin)
+assert config["ReadonlyRootfs"] and not config["Privileged"]
+assert {value.upper() for value in config["CapDrop"]} == {"ALL"}
+assert any(value.startswith("no-new-privileges") for value in config["SecurityOpt"])
+assert config["PidsLimit"] > 0
+'
     "${compose[@]}" exec -T "$service" python - <<'PY'
 import errno
 import socket
@@ -87,10 +98,13 @@ for role in ("VIEWER", "OPERATOR"):
     with client.open(request, timeout=3) as response:
         assert response.status == 200
         assert json.load(response) == {"count": 0, "incidents": []}
+print("Incident history rejected anonymous access and admitted both authenticated roles")
 PY
 
 "${compose[@]}" exec -T dashboard python - <<'PY'
+import json
 import os
+import stat
 from pathlib import Path
 
 from streamlit.testing.v1 import AppTest
@@ -129,6 +143,12 @@ try:
     assert cities["vienna"]["reason"] == "city_inactive"
     assert result["reserved_units"] == 2
     assert result["network_authorized"] is False
+    audit = Path("/app/data/audit/audit.jsonl")
+    info = audit.stat()
+    assert info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o600
+    entries = [json.loads(line) for line in audit.read_text().splitlines()]
+    assert entries and all(isinstance(event, dict) for event in entries)
+    print("Dashboard synthetic demo wrote private structured audit events")
 finally:
     if "citymind_isolated_demo" in demo.session_state:
         demo.session_state["citymind_isolated_demo"].close()

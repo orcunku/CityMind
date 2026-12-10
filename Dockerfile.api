@@ -36,6 +36,10 @@ FROM ${CITYMIND_DEPENDENCY_STAGE} AS builder
 
 FROM base AS runtime
 
+# Installation stays in the builder. Keep the upstream installer out of the served filesystem.
+RUN --network=none /usr/local/bin/python -m pip --isolated --disable-pip-version-check uninstall --yes pip \
+    && /usr/local/bin/python -ISB -c 'import ensurepip, pathlib, shutil; shutil.rmtree(pathlib.Path(ensurepip.__file__).parent)'
+
 ENV PATH="/opt/venv/bin:$PATH" \
     PYTHONPATH="/app/src" \
     PYTHONUNBUFFERED=1 \

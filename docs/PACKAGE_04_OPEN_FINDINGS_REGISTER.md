@@ -244,3 +244,24 @@ records [PYSEC-2026-311](https://osv.dev/vulnerability/PYSEC-2026-311),
 [PYSEC-2026-3814](https://osv.dev/vulnerability/PYSEC-2026-3814),
 [PYSEC-2026-3815](https://osv.dev/vulnerability/PYSEC-2026-3815), and
 [PYSEC-2026-3813](https://osv.dev/vulnerability/PYSEC-2026-3813).
+
+### Completion 04 local validation status
+
+- V9-01, V9-02 and D1-03 are implemented locally and pending independent and
+  hosted validation. Clean installs used the committed Linux amd64 CPython
+  3.12.16 profiles and distinct runtime, test and tooling wheel selections.
+  The locked offline regression preserved the approved 5,054 identities.
+- V9-05 removed the stale Gemini audit metadata value in the local development
+  candidate. V9-06 now includes a real Groq provider constructor and a Google
+  namespace allowlist for protobuf and its native backing library. Both
+  dispositions remain pending independent review.
+- V9-09 has configured SQLite readiness and authenticated API smoke coverage
+  in the local images. The smoke run exercised API and dashboard readiness,
+  authorization and audit output under the reviewed container controls.
+- V9-03, the prior I1 audit findings, and the P04C cancellation, egress and
+  stronger resource enforcement findings remain open. The Owner approved the
+  exact audit metadata and historical parent ACL. Independent I1 review and
+  execution gates remain outstanding.
+- The image scans also reported Debian Bookworm OS findings on both approved
+  base derivatives. The dependency and image gates remain active. Track and
+  independently verify any base-derived patch set before production approval.

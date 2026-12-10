@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Scan exact saved runtime images with a checksum-verified Trivy and fresh advisory data.
+set -euo pipefail
+umask 077
+repository=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+build=$1
+scratch=$(mktemp -d)
+mkdir "$scratch/tools" "$scratch/cache" "$scratch/images"
+bash "$repository/scripts/acquire_trivy.sh" "$scratch"
+trivy="$scratch/tools/trivy"
+"$trivy" --cache-dir "$scratch/cache" image --download-db-only --no-progress \
+    --db-repository ghcr.io/aquasecurity/trivy-db:2
+sha256sum "$scratch/cache/db/"* > "$build/trivy-database.sha256"
+cp "$scratch/cache/db/metadata.json" "$build/trivy-db-metadata.json"
+python_base=python@sha256:1475c4f5b6bcb7d35e57661d6f5d7429ec4041275633c15f2b49350ac898276d
+scan=(docker run --rm --pull never --platform linux/amd64 --network none --read-only --cap-drop ALL
+    --security-opt no-new-privileges --pids-limit 96 --memory 2g
+    --user "$(id -u):$(id -g)" --tmpfs /tmp:rw,noexec,nosuid,size=768m
+    --env HOME=/tmp --mount "type=bind,src=$trivy,dst=/trivy,readonly"
+    --mount "type=bind,src=$scratch/cache,dst=/cache"
+    --mount "type=bind,src=$scratch/images,dst=/images,readonly"
+    --mount "type=bind,src=$build,dst=/evidence"
+    "$python_base" /trivy --cache-dir /cache image --offline-scan --skip-db-update --skip-java-db-update --no-progress)
+exit_status=0
+for service in api dashboard; do
+    read -r identity platform account < "$build/$service-image.txt"
+    [[ $platform == linux/amd64 && $account == 10001:10001 ]]
+    reference=$(jq -er '."image.name" // ."containerimage.name"' "$build/$service-build.json")
+    test "$(docker image inspect --format '{{.Id}}' "$reference")" = "$identity"
+    path="$scratch/images/$service.tar"
+    docker image save -o "$path" "$reference"
+    sha256sum "$path" > "$build/$service-image-archive.sha256"
+    python3 -ISB "$repository/scripts/verify_oci_export.py" "$path" "$build/$service-build.json" \
+        > "$build/$service-oci-verified.json"
+    "${scan[@]}" --input "/images/$service.tar" --format cyclonedx --output "/evidence/$service-image.cdx.json"
+    "${scan[@]}" --input "/images/$service.tar" --scanners vuln --format json --exit-code 1 \
+        --output "/evidence/$service-image-vulnerabilities.json" && status=0 || status=$?
+    printf '%s\n' "$status" > "$build/$service-scan-exit"
+    test -s "$build/$service-image-vulnerabilities.json"
+    if ((status != 0)); then
+        exit_status=1
+    fi
+done
+exit "$exit_status"
