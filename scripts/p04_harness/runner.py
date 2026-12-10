@@ -609,12 +609,25 @@ def verify_qualification(doc):
             "independent receipt is not bound to complete qualification observations")
 
 
+def release_phases(doc):
+    purpose = doc["purpose"]
+    require(purpose in {"fixtures", "configuration"}, "invalid guardian release")
+    if purpose == "configuration":
+        require(doc["phases"].keys() == {"collection"}
+                and doc["phases"]["collection"].get("discover_configuration") is True,
+                "configuration release must select collection-only discovery")
+        return ("collection",)
+
+    require(doc["phases"].keys() == PHASE_SECONDS.keys()
+            and all(isinstance(policy.get("configuration"), dict)
+                    and not policy.get("discover_configuration")
+                    for policy in doc["phases"].values()),
+            "real fixtures require explicit configuration pins for both phases")
+    return tuple(PHASE_SECONDS)
+
+
 def guardian(args, doc, baseline, kernel):
-    require(doc["purpose"] in {"fixtures", "configuration"}, "invalid guardian release")
-    if doc["purpose"] == "fixtures":
-        require(all(isinstance(doc["phases"][phase]["configuration"], dict) for phase in PHASE_SECONDS),
-                "real fixtures require an explicit runtime configuration")
-    stages = ("collection",) if doc["purpose"] == "configuration" else tuple(PHASE_SECONDS)
+    stages = release_phases(doc)
     verify_qualification(doc)
     require(min(shutil.disk_usage(path).free for path in (REPO, Path("/tmp"), args.output))
             >= RESERVE + AGGREGATE, "insufficient preflight disk headroom")

@@ -45,6 +45,19 @@ class Contract(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     RUNNER["ledger"](path, approved, "execution", [case])
 
+    def test_configuration_discovery_is_separate_from_fixture_release(self):
+        phases = RUNNER["release_phases"]
+        pinned = {"collection": {"configuration": {}}, "execution": {"configuration": {}}}
+        self.assertEqual(phases({"purpose": "fixtures", "phases": pinned}), ("collection", "execution"))
+        for phase in pinned:
+            tampered = {**pinned, phase: {**pinned[phase], "discover_configuration": True}}
+            with self.assertRaises(RuntimeError):
+                phases({"purpose": "fixtures", "phases": tampered})
+        discover = {"collection": {"discover_configuration": True}}
+        self.assertEqual(phases({"purpose": "configuration", "phases": discover}), ("collection",))
+        with self.assertRaises(RuntimeError):
+            phases({"purpose": "configuration", "phases": {**pinned, **discover}})
+
     def test_exclusive_publication(self):
         path = self.root / "result"
         result = RUNNER["publish"](path, b"sentinel")
