@@ -229,3 +229,18 @@ The separately authorized successor must bind the updated disposition and
 supporting report digests, including the Owner resume state verification,
 and perform its existing process-reference checks, including references to
 deleted paths. Qualification and independent verification remain pending.
+
+### RISK-001 advisory refresh
+
+The December 10, 2026 check of official PyPI release metadata found ChromaDB
+1.5.9 as the latest published release, with no 1.6-or-newer candidates. The
+OSV records for PYSEC-2026-311, PYSEC-2026-3814, PYSEC-2026-3815 and
+PYSEC-2026-3813 each still end at `last_affected: 1.5.9` and provide no fixed
+version. Keep the four CVE findings and the production release blocker open.
+Do not add an audit suppression.
+
+Sources are the [PyPI release](https://pypi.org/project/chromadb/) and OSV
+records [PYSEC-2026-311](https://osv.dev/vulnerability/PYSEC-2026-311),
+[PYSEC-2026-3814](https://osv.dev/vulnerability/PYSEC-2026-3814),
+[PYSEC-2026-3815](https://osv.dev/vulnerability/PYSEC-2026-3815), and
+[PYSEC-2026-3813](https://osv.dev/vulnerability/PYSEC-2026-3813).

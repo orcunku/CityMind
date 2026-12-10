@@ -8,7 +8,7 @@ Uses deterministic numeric features for the prototype.
 import math
 from pathlib import Path
 
-import chromadb
+from citymind.memory.chroma_lifecycle import owned_collection, persistent_client
 
 
 COLLECTION_NAME = "citymind_incidents"
@@ -57,10 +57,10 @@ def get_incident_collection(
     Open or create the persistent incident collection.
     """
 
-    client = chromadb.PersistentClient(
-        path=str(persist_directory),
-    )
+    return owned_collection(persist_directory, _open_incident_collection)
 
+
+def _open_incident_collection(client):
     return client.get_or_create_collection(
         name=COLLECTION_NAME,
         metadata={
@@ -96,10 +96,6 @@ def save_incident_vector(
         severity,
     )
 
-    collection = get_incident_collection(
-        persist_directory=persist_directory,
-    )
-
     vector_id = f"incident-{incident_id}"
 
     document = (
@@ -109,18 +105,20 @@ def save_incident_vector(
         f"Decision: {decision}."
     )
 
-    collection.upsert(
-        ids=[vector_id],
-        embeddings=[embedding],
-        documents=[document],
-        metadatas=[{
-            "incident_id": incident_id,
-            "measurement_value": float(measurement_value),
-            "data_status": data_status,
-            "severity": severity,
-            "decision": decision,
-        }],
-    )
+    with persistent_client(persist_directory) as client:
+        collection = _open_incident_collection(client)
+        collection.upsert(
+            ids=[vector_id],
+            embeddings=[embedding],
+            documents=[document],
+            metadatas=[{
+                "incident_id": incident_id,
+                "measurement_value": float(measurement_value),
+                "data_status": data_status,
+                "severity": severity,
+                "decision": decision,
+            }],
+        )
 
     return vector_id
 
@@ -152,24 +150,22 @@ def search_similar_incidents(
         severity=severity,
     )
 
-    collection = get_incident_collection(
-        persist_directory=persist_directory,
-    )
+    with persistent_client(persist_directory) as client:
+        collection = _open_incident_collection(client)
+        count = collection.count()
 
-    count = collection.count()
+        if count == 0:
+            return []
 
-    if count == 0:
-        return []
-
-    results = collection.query(
-        query_embeddings=[query_vector],
-        n_results=min(limit, count),
-        include=[
-            "documents",
-            "metadatas",
-            "distances",
-        ],
-    )
+        results = collection.query(
+            query_embeddings=[query_vector],
+            n_results=min(limit, count),
+            include=[
+                "documents",
+                "metadatas",
+                "distances",
+            ],
+        )
 
     matches = []
 

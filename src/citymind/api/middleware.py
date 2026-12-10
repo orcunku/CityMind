@@ -1,5 +1,6 @@
 """Central API transport security middleware."""
 
+import asyncio
 import logging
 
 from starlette.responses import JSONResponse
@@ -9,6 +10,7 @@ from citymind.api.audit import record_api_security_violation
 
 
 MAX_REQUEST_BYTES = 16 * 1024
+REQUEST_BODY_TIMEOUT_SECONDS = 10.0
 
 SECURITY_HEADERS = {
     b"x-content-type-options": b"nosniff",
@@ -148,10 +150,24 @@ class APISecurityMiddleware:
         if path.startswith("/api/"):
 
             body = bytearray()
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + REQUEST_BODY_TIMEOUT_SECONDS
 
             while True:
 
-                message = await receive()
+                if loop.time() >= deadline:
+                    await reject(408, "Request body timed out")
+                    return
+
+                timeout = asyncio.timeout_at(deadline)
+                try:
+                    async with timeout:
+                        message = await receive()
+                except TimeoutError:
+                    if not timeout.expired():
+                        raise
+                    await reject(408, "Request body timed out")
+                    return
 
                 if message["type"] == "http.disconnect":
                     return

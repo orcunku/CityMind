@@ -11,6 +11,8 @@ from pathlib import Path
 
 import chromadb
 
+from citymind.memory.chroma_lifecycle import owned_collection, persistent_client
+
 from citymind.embeddings.provider import EmbeddingProvider
 
 
@@ -111,36 +113,24 @@ def get_semantic_collection(
 ):
     """Open or create a compatible semantic collection."""
 
-    metadata = build_collection_metadata(provider)
-
     try:
-        client = chromadb.PersistentClient(
-            path=str(persist_directory),
-        )
-
-        collection = client.get_or_create_collection(
-            name=COLLECTION_NAME,
-            configuration={
-                "hnsw": {"space": DISTANCE_METRIC},
-            },
-            metadata=metadata,
-            embedding_function=None,
-        )
-
-        validate_collection_compatibility(
-            collection,
-            provider,
-        )
-
-        return collection
-
+        return owned_collection(persist_directory, lambda client: _open_semantic_collection(client, provider))
     except SemanticStoreError:
         raise
-
     except Exception:
-        raise SemanticStoreError(
-            "Unable to initialize semantic collection"
-        ) from None
+        raise SemanticStoreError("Unable to initialize semantic collection") from None
+
+
+def _open_semantic_collection(client, provider):
+    metadata = build_collection_metadata(provider)
+    collection = client.get_or_create_collection(
+        name=COLLECTION_NAME,
+        configuration={"hnsw": {"space": DISTANCE_METRIC}},
+        metadata=metadata,
+        embedding_function=None,
+    )
+    validate_collection_compatibility(collection, provider)
+    return collection
 
 
 def validate_semantic_embedding(
@@ -207,10 +197,6 @@ def save_semantic_document(
             raise ValueError("City scope requires curated knowledge")
         metadata["city_id"] = get_city_config(city_id).city_id
 
-    collection = get_semantic_collection(
-        provider, persist_directory
-    )
-
     embedding = provider.embed_document(document)
 
     validate_semantic_embedding(
@@ -218,12 +204,16 @@ def save_semantic_document(
     )
 
     try:
-        collection.upsert(
-            ids=[document_id],
-            documents=[document],
-            embeddings=[embedding],
-            metadatas=[metadata],
-        )
+        with persistent_client(persist_directory) as client:
+            collection = _open_semantic_collection(client, provider)
+            collection.upsert(
+                ids=[document_id],
+                documents=[document],
+                embeddings=[embedding],
+                metadatas=[metadata],
+            )
+    except SemanticStoreError:
+        raise
     except Exception:
         raise SemanticStoreError(
             "Unable to index semantic document"
@@ -285,41 +275,41 @@ def search_semantic_documents(
             raise SemanticStoreError("Invalid semantic storage directory")
         if not (directory / "chroma.sqlite3").exists():
             return []
-        client = chromadb.PersistentClient(path=str(directory))
-        try:
-            collection = client.get_collection(
-                name=COLLECTION_NAME, embedding_function=None,
-            )
-        except chromadb.errors.NotFoundError:
-            return []
+        with persistent_client(directory) as client:
+            try:
+                collection = client.get_collection(
+                    name=COLLECTION_NAME, embedding_function=None,
+                )
+            except chromadb.errors.NotFoundError:
+                return []
 
-        validate_collection_compatibility(collection, provider)
-        count = collection.count()
-        if count == 0 or document_ids == []:
-            return []
+            validate_collection_compatibility(collection, provider)
+            count = collection.count()
+            if count == 0 or document_ids == []:
+                return []
 
-        embedding = provider.embed_query(query)
-        validate_semantic_embedding(embedding, provider.dimension)
+            embedding = provider.embed_query(query)
+            validate_semantic_embedding(embedding, provider.dimension)
 
-        if document_ids is not None and len(document_ids) <= MAX_SEMANTIC_SEARCH_LIMIT:
-            # The approximate index can return no hits for a selective filter
-            # immediately after indexing. Rank small eligible subsets exactly.
-            results = collection.get(
-                ids=document_ids, where=where, include=["documents", "metadatas", "embeddings"],
-            )
-            distances = [
-                _cosine_distance(embedding, stored) for stored in results["embeddings"]
-            ] if results["ids"] else []
-            columns = (results["ids"], results["documents"], results["metadatas"], distances)
-        else:
-            results = collection.query(
-                ids=document_ids,
-                where=where,
-                query_embeddings=[embedding],
-                n_results=min(limit, count),
-                include=["documents", "metadatas", "distances"],
-            )
-            columns = tuple(results[key][0] for key in ("ids", "documents", "metadatas", "distances"))
+            if document_ids is not None and len(document_ids) <= MAX_SEMANTIC_SEARCH_LIMIT:
+                # The approximate index can return no hits for a selective filter
+                # immediately after indexing. Rank small eligible subsets exactly.
+                results = collection.get(
+                    ids=document_ids, where=where, include=["documents", "metadatas", "embeddings"],
+                )
+                distances = [
+                    _cosine_distance(embedding, stored) for stored in results["embeddings"]
+                ] if results["ids"] else []
+                columns = (results["ids"], results["documents"], results["metadatas"], distances)
+            else:
+                results = collection.query(
+                    ids=document_ids,
+                    where=where,
+                    query_embeddings=[embedding],
+                    n_results=min(limit, count),
+                    include=["documents", "metadatas", "distances"],
+                )
+                columns = tuple(results[key][0] for key in ("ids", "documents", "metadatas", "distances"))
     except SemanticStoreError:
         raise
     except Exception:

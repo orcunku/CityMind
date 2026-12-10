@@ -24,12 +24,12 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
           cache: pip
@@ -58,23 +58,37 @@ jobs:
               CITYMIND_OBSERVABILITY_ENABLED=false CITYMIND_SECURITY_EVAL_ENABLED=false \
               HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1 \
               ANONYMIZED_TELEMETRY=False HF_HUB_DISABLE_TELEMETRY=1 \
-              python -m pytest tests --rootdir=tests --ignore=tests/evidence \
-              -p ci_offline_regression -q --tb=short -W error \
+              python -m pytest tests --rootdir=tests --ignore=tests/evidence --ignore=tests/hardening \
+              -p ci_offline_regression -q --tb=short -W error -o junit_family=xunit1 \
               --citymind-ci-inventory="$5/citymind-offline-inventory.txt" \
               --junitxml="$5/citymind-offline-tests.xml"
           ' citymind-offline "$(id -u)" "$(id -g)" "$HOME" "$PATH" "$RUNNER_TEMP"
+
+      - name: Run Package 04 hardening regressions
+        run: |
+          sudo unshare --net -- bash -euc '
+            ip link set lo up
+            exec setpriv --reuid "$1" --regid "$2" --init-groups -- \
+              env -i HOME="$3" PATH="$4" PYTHONPATH="$PWD/src" \
+              PYTHON_DOTENV_DISABLED=1 PYTHONDONTWRITEBYTECODE=1 \
+              CITYMIND_OBSERVABILITY_ENABLED=false ANONYMIZED_TELEMETRY=False \
+              HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 \
+              python -m pytest tests/hardening -q --tb=short -W error \
+              --junitxml="$5/citymind-hardening-tests.xml"
+          ' citymind-hardening "$(id -u)" "$(id -g)" "$HOME" "$PATH" "$RUNNER_TEMP"
 
       - name: Verify offline regression totals
         run: python scripts/ci_offline_regression.py "$RUNNER_TEMP/citymind-offline-tests.xml"
 
       - name: Upload test report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: citymind-offline-test-report
           path: |
             ${{ runner.temp }}/citymind-offline-inventory.txt
             ${{ runner.temp }}/citymind-offline-tests.xml
+            ${{ runner.temp }}/citymind-hardening-tests.xml
           retention-days: 7
           if-no-files-found: error
 
@@ -85,7 +99,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           persist-credentials: false
 
