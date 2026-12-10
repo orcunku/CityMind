@@ -18,9 +18,10 @@ from verify_manifest import seal, sha256
 
 
 from provenance import BENCHMARK, EVIDENCE_ROOT, STARTUP_ENV, capture, verify_evidence_root
+from procedure import load_policy
 
 
-TOOLS = ("run_gate.py", "network_preflight.sh", "verify_manifest.py", "provenance.py")
+TOOLS = ("run_gate.py", "network_preflight.sh", "verify_manifest.py", "provenance.py", "procedure.py")
 HEADROOM = 3 * 1024**3
 ROOT = Path("/workspaces/CityMind")
 PYTHON = ROOT / ".venv-multiprovider/bin/python"
@@ -66,9 +67,11 @@ def save(path, text):
         os.fsync(stream.fileno())
 
 
-def run(profile, context, evidence, state):
-    started = timestamp()
+def run(profile, context, evidence, state, expected, approved_tools):
     initial = capture(ROOT, profile)
+    if initial != expected:
+        raise ValueError("repository provenance differs from policy")
+    started = timestamp()
     provenance = {"version": 2, "profile": profile, "context": context, "started": started,
                   "runner_argv": sys.argv, "runner_cwd": os.getcwd(), "before": initial}
     save(evidence / "provenance-before.json", json.dumps(provenance, indent=2) + "\n")
@@ -83,7 +86,7 @@ def run(profile, context, evidence, state):
             os.fchmod(stream.fileno(), 0o600)
             stream.write(payload)
         identities[name] = sha256(evidence / name)
-        if sha256(source) != identities[name]:
+        if sha256(source) != identities[name] or identities[name] != approved_tools[name]:
             raise ValueError(f"source changed while capturing: {source}")
     save(evidence / "runner-identity.json", json.dumps(identities, indent=2) + "\n")
     artifacts.add("runner-identity.json")
@@ -243,6 +246,8 @@ def main():
     parser.add_argument("profile", choices=("fixture", "isolation", "benchmark"))
     parser.add_argument("--state-dir", required=True, type=Path)
     parser.add_argument("--context", required=True, choices=("implementation", "owner", "independent"))
+    parser.add_argument("--policy", type=Path, required=True)
+    parser.add_argument("--policy-sha256", required=True)
     args = parser.parse_args()
     if dict(os.environ) != STARTUP_ENV or not sys.flags.ignore_environment or not sys.dont_write_bytecode:
         parser.exit(1, "use the sanitized outer invocation documented in the runbook\n")
@@ -255,20 +260,43 @@ def main():
         parser.exit(1, f"invalid evidence root: {error}\n")
     if shutil.disk_usage(ROOT).free < HEADROOM:
         parser.exit(1, "insufficient workspace headroom\n")
+    try:
+        tools = Path(__file__).absolute().parent
+        policy = load_policy(args.policy, args.policy_sha256, EVIDENCE_ROOT / "incoming-bundle", tools)
+        if policy["repo"] != str(ROOT):
+            raise ValueError("policy repository differs from runner repository")
+        approved_tools = policy["runners"]
+        if set(approved_tools) != set(TOOLS) or any(
+            (tools / name).is_symlink() or not (tools / name).is_file()
+            or sha256(tools / name) != approved_tools[name] for name in TOOLS
+        ):
+            raise ValueError("runner tools differ from policy")
+        expected = policy["identity"][args.profile]
+        if capture(ROOT, args.profile) != expected:
+            raise ValueError("repository provenance differs from policy")
+        if not sys.pycache_prefix:
+            raise ValueError("runner startup requires a private cache prefix")
+        cache = Path(sys.pycache_prefix)
+        cache_info = cache.lstat()
+        if (cache.resolve(strict=True) != cache or not stat.S_ISDIR(cache_info.st_mode)
+                or cache_info.st_uid != os.getuid() or stat.S_IMODE(cache_info.st_mode) != 0o700):
+            raise ValueError("invalid private cache prefix")
+        state = args.state_dir
+        info = state.lstat()
+        if (state.parent not in (Path("/tmp"), cache.parent)
+                or not state.name.startswith("citymind-i1-state.")
+                or state.resolve() != state or not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+                or stat.S_IMODE(info.st_mode) != 0o700 or any(state.iterdir())):
+            raise ValueError("invalid driver-owned state directory")
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+        parser.exit(1, f"runner authorization failed: {error}\n")
     evidence = Path(tempfile.mkdtemp(prefix=f"p04b3-i1-r2-{args.context}-{args.profile}.", dir=EVIDENCE_ROOT))
     evidence.chmod(0o700)
     print(f"EVIDENCE_DIRECTORY={evidence}", flush=True)
     signal.signal(signal.SIGINT, interrupt)
     signal.signal(signal.SIGTERM, interrupt)
     try:
-        state = args.state_dir
-        info = state.lstat()
-        if (state.parent not in (Path("/tmp"), Path(sys.pycache_prefix).parent)
-                or not state.name.startswith("citymind-i1-state.")
-                or state.resolve() != state or not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
-                or stat.S_IMODE(info.st_mode) != 0o700 or any(state.iterdir())):
-            raise ValueError("invalid driver-owned state directory")
-        return run(args.profile, args.context, evidence, state)
+        return run(args.profile, args.context, evidence, state, expected, approved_tools)
     except Interrupted as error:
         parser.exit(128 + error.args[0], "interrupted before bundle could seal\n")
     except (OSError, ValueError, subprocess.SubprocessError) as error:

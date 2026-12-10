@@ -38,6 +38,51 @@ trap cleanup EXIT
 
 "${compose[@]}" config --quiet
 "${compose[@]}" up --no-build --pull never --wait --wait-timeout 120
+for service in api dashboard; do
+    container=$("${compose[@]}" ps -q "$service")
+    docker inspect --format '{{.Image}}' "$container"
+    "${compose[@]}" exec -T "$service" python - <<'PY'
+import errno
+import socket
+
+
+assert socket.getaddrinfo("api", 8000, type=socket.SOCK_STREAM)
+for family, address in [(socket.AF_INET, "192.0.2.1"), (socket.AF_INET6, "2001:db8::1")]:
+    # UDP connect asks the kernel to resolve the route without sending data.
+    with socket.socket(family, socket.SOCK_DGRAM) as probe:
+        try:
+            probe.connect((address, 443))
+        except OSError as error:
+            assert error.errno in {errno.ENETUNREACH, errno.EHOSTUNREACH}
+        else:
+            raise AssertionError(f"external route available for address family {family}")
+PY
+done
+
+"${compose[@]}" exec -T api python - <<'PY'
+import json
+import os
+from urllib.error import HTTPError
+from urllib.request import ProxyHandler, Request, build_opener
+
+
+client = build_opener(ProxyHandler({}))
+url = "http://127.0.0.1:8000/api/v1/incidents?limit=1"
+try:
+    client.open(url, timeout=3).close()
+except HTTPError as error:
+    with error:
+        assert error.code == 401
+else:
+    raise AssertionError("incident history admitted an unauthenticated request")
+
+for role in ("VIEWER", "OPERATOR"):
+    request = Request(url, headers={"X-API-Key": os.environ[f"CITYMIND_API_{role}_KEY"]})
+    with client.open(request, timeout=3) as response:
+        assert response.status == 200
+        assert json.load(response) == {"count": 0, "incidents": []}
+PY
+
 "${compose[@]}" exec -T dashboard python - <<'PY'
 import os
 from pathlib import Path

@@ -36,10 +36,11 @@ jobs:
           cache-dependency-path: |
             requirements.txt
             requirements-dashboard.txt
+            requirements-test.txt
 
       - name: Install dependencies
         run: |
-          python -m pip install -r requirements.txt -r requirements-dashboard.txt
+          python -m pip install -r requirements.txt -r requirements-dashboard.txt -r requirements-test.txt
 
       - name: Validate dependencies
         run: python -m pip check
@@ -52,23 +53,30 @@ jobs:
           sudo unshare --net -- bash -euc '
             ip link set lo up
             exec setpriv --reuid "$1" --regid "$2" --init-groups -- \
-              env -i HOME="$3" PATH="$4" PYTHONPATH="$PWD/src" \
+              env -i HOME="$3" PATH="$4" PYTHONPATH="$PWD/src:$PWD/scripts" \
               PYTHON_DOTENV_DISABLED=1 PYTHONDONTWRITEBYTECODE=1 \
               CITYMIND_OBSERVABILITY_ENABLED=false CITYMIND_SECURITY_EVAL_ENABLED=false \
               HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1 \
               ANONYMIZED_TELEMETRY=False HF_HUB_DISABLE_TELEMETRY=1 \
-              python -m pytest tests/unit tests/test_dashboard_auth.py -q --tb=short -W error \
+              python -m pytest tests --rootdir=tests --ignore=tests/evidence \
+              -p ci_offline_regression -q --tb=short -W error \
+              --citymind-ci-inventory="$5/citymind-offline-inventory.txt" \
               --junitxml="$5/citymind-offline-tests.xml"
           ' citymind-offline "$(id -u)" "$(id -g)" "$HOME" "$PATH" "$RUNNER_TEMP"
+
+      - name: Verify offline regression totals
+        run: python scripts/ci_offline_regression.py "$RUNNER_TEMP/citymind-offline-tests.xml"
 
       - name: Upload test report
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: citymind-offline-test-report
-          path: ${{ runner.temp }}/citymind-offline-tests.xml
+          path: |
+            ${{ runner.temp }}/citymind-offline-inventory.txt
+            ${{ runner.temp }}/citymind-offline-tests.xml
           retention-days: 7
-          if-no-files-found: warn
+          if-no-files-found: error
 
   containers:
     name: Container Build and Smoke

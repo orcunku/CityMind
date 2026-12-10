@@ -174,3 +174,58 @@ Older P04B.2 report permissions observed as 0666 remain pending separate hygiene
 | R2 operational resource limits | OPEN for P04C. The Owner accepted sampled operational resource enforcement for R2. Hard aggregate quota enforcement is deferred. This does not change the R2 byte, directory, disk-reserve or time limits. |
 
 The R2 Owner compatibility attempt exited 1 before dispatch because the designated Python lacks native `os.pidfd_open` and `signal.pidfd_send_signal`. The two prior exit reports and both retained state roots are preserved. A second manual invocation exited 1 without a traceback. This was an execution deviation. Existing exit-report rejection is suspected and unconfirmed. The libc compatibility path requires Owner-context qualification before full validation.
+
+## R2-OPT-C-001 — Direct runner checkpoint authentication
+
+The independent security review assessed this finding as **Medium**. The direct
+runner could create managed evidence prior to provenance checks. Removal of
+the embedded HEAD pin would permit dispatch without an external checkpoint
+comparison unless the direct entry point enforced the approved policy.
+
+Amendment 01 provides runner policy authentication, pre-allocation checks for
+the repository identity, executing tools and private state, and verifier binding
+of the runner invocation to the approved policy path and digest. Independent
+audit, separately released tests and successor qualification remain pending.
+Historical semantic verification continues with each original verifier snapshot
+and policy digest.
+
+Track concurrent same-UID mutation and import-before-verify exposure in P04C,
+including the interpreter, standard library and environment import surface.
+Track stronger process visibility and retained-state ACL assurance with the
+environment hardening work. Process clearance is a point-in-time observation.
+Restart evidence leaves the exact historical deletion mechanism unresolved.
+The one-time managed directory cap amendment reserves the successor slot and
+preserves the 15 validation directories. Historical manifests and reports
+remain preserved.
+
+## R2-OPT-C-002 — Fixture identity inventory and correction release
+
+Status `IMPLEMENTED_PENDING_INDEPENDENT_VERIFICATION`.
+
+Consolidated Amendment 02 corrects real argument injection in the hermetic
+entry-point definitions (F-01) and extends the deterministic fixture policy
+inventory while preserving the original 46 identities and order (F-02).
+The runbook records the current and post-successor directory counts, release
+scope and retained state (F-03), the intentionally retained unsealed allocation
+after pre-dispatch identity drift (F-06), and external policy output after
+establishing clean commit X (F-07).
+
+Independent static re-audit and separately authorized fixture collection and
+execution remain pending. Keep the exit-7 fixture control, benchmark and
+isolation contracts, and existing open P04C residuals.
+
+## R2-RESUME-001 — Capability-root retained-state drift
+
+Status `IMPLEMENTED_PENDING_INDEPENDENT_VERIFICATION`.
+
+The independent Codex and Owner resume observations reported ENOENT for all
+three historical paths in different execution contexts. The Owner approved
+`ABSENT_ATTESTED` for the formerly retained capability root. Require exact
+ENOENT from all three roots. Preserve prior reports and 20,480 historical
+observed directory bytes (16,384 plus 4,096) separately from the zero-byte
+current live charge. The disappearance mechanism remains unresolved.
+
+The separately authorized successor must bind the updated disposition and
+supporting report digests, including the Owner resume state verification,
+and perform its existing process-reference checks, including references to
+deleted paths. Qualification and independent verification remain pending.
