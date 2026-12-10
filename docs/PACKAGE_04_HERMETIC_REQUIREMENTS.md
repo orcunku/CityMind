@@ -58,3 +58,50 @@ They use ordinary child processes for pidfds and reap observations and mock
 phase workloads for gate and publication assertions. The authenticated release,
 kernel namespace observation and actual 150-second runtime measurement remain
 independent qualification requirements.
+
+## Completion 06B release and runtime input binding
+
+Schema 2 replaces the rejected schema 1 format for this candidate. The external
+Owner pins the descriptor's exact SHA-256. All purposes require an exact source
+map, an integer expiry, a canonical authorized output path, the frozen checkout
+snapshot, and an `execution` object containing `inventory_schema: 2`,
+`inventory_sha256`, `network_preflight_sha256` and
+`historical_helper_sha256`. Qualification additionally permits only the
+150-second duration. Configuration authorizes only collection with discovery.
+Fixture releases require independently pinned configuration for collection and
+execution, the ordered 96-item inventory, accepted audit metadata and ACL,
+historical dependency pin, independent qualification receipt path and digest,
+and the exact qualification release SHA-256. No viable external descriptor is
+part of this change.
+
+A schema-2 receipt must bind the same source, checkout, execution and
+qualification release identities as the qualification observation. The fixture
+guardian rebuilds the successor inventory once before dispatch and compares its
+canonical digest with the fixture release. The receipt and current execution
+inputs must agree even if the application sources match. PID, namespace and
+mount IDs remain observations scoped to an individual run.
+
+The Owner's independently pinned system Python and bootstrap authenticate the
+outer runner bytes before compiling them. Namespace re-execution uses a
+write-sealed descriptor and verifies its digest before compiling it. The network
+preflight shell reads a sealed descriptor after pivot. Baseline, containment
+and verifier modules are compiled from the verified bytes. Read-only mount
+sources are compared before bind, after bind and after pivot. Plugin and
+synthetic Python sources are rechecked in the read-only view before permit and
+keep the original module paths. Those paths, Python runtime libraries and
+native interpreter and library paths remain subject to the Owner's host
+quiescence and the trusted frozen-workload assumption. Read-only binds prevent
+namespace-side writes. They do not prevent an authorized host mutation of the
+underlying files. A hostile root, same-UID host actor and hostile in-process
+fixture are outside the claim.
+
+The standalone verifier derives the workload base from the frozen venv config,
+validates system Python's isolated import roots, records the workload stdlib,
+venv site and workspace import roots, and prohibits executable .pth processing
+by requiring absence. It records libc loader cache entries, aliases, ELF
+interpreters, dynamic dependency names and bounded search candidates without
+launching the inspected programs. Ambiguous or unresolved edges fail closed.
+It covers normal package loads from the trusted reviewed code and authenticated
+roots. This is a conservative static inventory and does not discover arbitrary
+runtime dlopen calls or establish actual namespace loader behavior. Outer
+bootstrap identity and later runtime review remain independent prerequisites.

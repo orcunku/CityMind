@@ -166,7 +166,7 @@ class ControlPaths(unittest.TestCase):
                "phases": {"collection": {"discover_configuration": True}}}
         args = Namespace(output=self.root / "altered", deadline=float("inf"), release_sha256="pin")
 
-        def guardian(bound, release, baseline, kernel):
+        def guardian(bound, release, baseline):
             RUNNER["publish"](bound.output / "observed-authority.json", RUNNER["encode"]({
                 "output": str(bound.output), "deadline": bound.deadline,
                 "phase": list(RUNNER["release_phases"](release)),
@@ -175,7 +175,7 @@ class ControlPaths(unittest.TestCase):
 
         now = RUNNER["time"].monotonic()
         globals_ = RUNNER["observe"].__globals__
-        with patch.dict(globals_, {"boot": lambda code: (None, None), "guardian": guardian}):
+        with patch.dict(globals_, {"verified_module": lambda *args: None, "guardian": guardian}):
             with self.assertRaisesRegex(RuntimeError, "guardian did not pass"):
                 RUNNER["observe"](args, doc)
         observed = json.loads((output / "observed-authority.json").read_bytes())

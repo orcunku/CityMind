@@ -57,6 +57,11 @@ def namespace_identifiers(pid="self"):
             for name in ("mnt", "pid", "net", "user")}
 
 
+def mount_source_identity(path):
+    info = path.stat(follow_symlinks=False)
+    return (info.st_dev, info.st_ino, info.st_mode)
+
+
 def prepare_root(root, scratch, sources, parent_namespaces, repo, control):
     require(os.getpid() == 1 and os.getuid() == os.getgid() == 0, "C2 init mapping")
     inside = namespace_identifiers()
@@ -69,10 +74,12 @@ def prepare_root(root, scratch, sources, parent_namespaces, repo, control):
     bind(root, root, MS_NODEV | MS_NOEXEC)
     expected = {"/": {"ro", "nosuid", "nodev", "noexec"}}
     readonly = MS_RDONLY | MS_NODEV
+    source_ids = {}
     for source in sources:
         source = Path(source)
         require(source.is_absolute() and source.resolve(strict=True) == source,
                 f"invalid bind source: {source}")
+        source_ids[source] = mount_source_identity(source)
         local = root / str(source).lstrip("/")
         local.parent.mkdir(parents=True, exist_ok=True)
         if source.is_dir():
@@ -80,6 +87,7 @@ def prepare_root(root, scratch, sources, parent_namespaces, repo, control):
         else:
             local.touch(exist_ok=False)
         bind(source, local, readonly)
+        require(mount_source_identity(local) == source_ids[source], f"bind source changed: {source}")
         expected[str(source)] = {"ro", "nosuid", "nodev"}
     (root / "phase-control.json").touch()
     bind(control, root / "phase-control.json", readonly | MS_NOEXEC)
@@ -120,22 +128,24 @@ def prepare_root(root, scratch, sources, parent_namespaces, repo, control):
             scratch_id = int(fields[0])
     require(seen.keys() == expected.keys()
             and all(options <= seen[name] for name, options in expected.items()), "mount policy mismatch")
+    require(all(mount_source_identity(source) == identity for source, identity in source_ids.items()),
+            "mounted input identity changed after pivot")
     require(Path("/proc/1/status").exists() and os.readlink("/proc/self") == "1"
             and not Path("/proc").joinpath("sys").exists(), "unexpected procfs view")
     require((repo / "data/audit/audit.jsonl").is_file(), "approved audit bind is missing")
     return inside, scratch_id
 
 
-def offline(repo, python, host_net):
+def offline(python, host_net, helper_fd):
     links = subprocess.check_output(["/usr/sbin/ip", "-j", "link", "show"], env=ENV)
     import json
     interfaces = json.loads(links)
     require(len(interfaces) == 1 and interfaces[0]["ifname"] == "lo"
             and "UP" not in interfaces[0]["flags"], "unexpected offline interfaces")
     subprocess.run(
-        ["/bin/bash", str(repo / "scripts/evidence/network_preflight.sh"), "offline",
+        ["/bin/bash", f"/proc/self/fd/{helper_fd}", "offline",
          str(python), host_net, "/tmp/network.log"],
-        check=True, env={**ENV, "TMPDIR": "/tmp"}, stdin=subprocess.DEVNULL,
+        check=True, env={**ENV, "TMPDIR": "/tmp"}, stdin=subprocess.DEVNULL, pass_fds=(helper_fd,),
     )
 
 
@@ -166,7 +176,7 @@ class Argument(ctypes.Structure):
 
 
 def install_seccomp():
-    lib = ctypes.CDLL("libseccomp.so.2")
+    lib = ctypes.CDLL("/usr/lib/x86_64-linux-gnu/libseccomp.so.2")
     lib.seccomp_init.argtypes = [ctypes.c_uint32]
     lib.seccomp_init.restype = ctypes.c_void_p
     lib.seccomp_syscall_resolve_name.argtypes = [ctypes.c_char_p]

@@ -4,6 +4,7 @@
 import argparse
 from array import array
 import errno
+import fcntl
 import hashlib
 import json
 import os
@@ -33,6 +34,24 @@ PER_FILE = 8 * MIB
 INTERVAL = 0.2
 PHASE_SECONDS = {"collection": 60, "execution": 300}
 RELEASE_LIMIT = 4 * MIB
+CODE_NAMES = frozenset({"runner.py", "baseline.py", "containment.py", "synthetic.py",
+                        "test_contract.py", "evidence_plugin.py", "execution_inputs.py", "launch_verified.py"})
+INIT_BOOT = """
+import fcntl, hashlib, os, sys
+fd, pin, origin = sys.argv[1:4]
+fd = int(fd)
+seals = fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL
+if fcntl.fcntl(fd, fcntl.F_GET_SEALS) & seals != seals:
+    raise SystemExit("unsealed namespace runner")
+try:
+    payload = os.pread(fd, 1024**2 + 1, 0)
+finally:
+    os.close(fd)
+if len(payload) > 1024**2 or hashlib.sha256(payload).hexdigest() != pin:
+    raise SystemExit("namespace runner digest mismatch")
+sys.argv = [origin, *sys.argv[4:]]
+exec(compile(payload, origin, "exec"), {"__name__": "__main__", "__file__": origin})
+"""
 
 
 def require(condition, message):
@@ -56,46 +75,168 @@ def unique_object(rows):
     return result
 
 
+def reject_json_constant(value):
+    raise ValueError(f"unsupported JSON number: {value}")
+
+
 def decode(raw):
-    return json.loads(raw, object_pairs_hook=unique_object)
+    return json.loads(raw, object_pairs_hook=unique_object, parse_constant=reject_json_constant)
 
 
 def bounded_read(path, maximum):
-    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
-    with os.fdopen(os.open(path, flags), "rb") as stream:
-        first = os.fstat(stream.fileno())
-        require(stat.S_ISREG(first.st_mode) and first.st_nlink == 1 and first.st_size <= maximum,
-                f"unsafe bounded input: {path}")
-        raw = stream.read(maximum + 1)
-        last = os.fstat(stream.fileno())
-        require(len(raw) == first.st_size == last.st_size
-                and first.st_mtime_ns == last.st_mtime_ns and first.st_ctime_ns == last.st_ctime_ns,
-                f"input drift: {path}")
-        return raw, last
+    path = Path(path)
+    require(path.is_absolute() and ".." not in path.parts, "input path is not absolute and canonical")
+    directory = os.open("/", os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        for part in path.parent.parts[1:]:
+            child = os.open(part, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=directory)
+            os.close(directory)
+            directory = child
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
+        with os.fdopen(os.open(path.name, flags, dir_fd=directory), "rb") as stream:
+            first = os.fstat(stream.fileno())
+            require(stat.S_ISREG(first.st_mode) and first.st_nlink == 1 and first.st_size <= maximum,
+                    f"unsafe bounded input: {path}")
+            raw = stream.read(maximum + 1)
+            last = os.fstat(stream.fileno())
+            entry = os.stat(path.name, dir_fd=directory, follow_symlinks=False)
+            identity = lambda info: (info.st_dev, info.st_ino, info.st_mode, info.st_nlink,
+                                     info.st_size, info.st_mtime_ns, info.st_ctime_ns,
+                                     info.st_uid, info.st_gid)
+            require(len(raw) == first.st_size and identity(first) == identity(last) == identity(entry),
+                    f"input drift: {path}")
+            return raw, last
+    finally:
+        os.close(directory)
+
+
+def verified_bytes(path, pin):
+    raw, _ = bounded_read(path, MIB)
+    require(sha(raw) == pin, f"source digest mismatch: {path.name}")
+    return raw
+
+
+def verified_module(name, code):
+    path = HERE / f"{name}.py"
+    raw = verified_bytes(path, code[path.name])
+    module = types.ModuleType(name)
+    module.__file__ = str(path)
+    exec(compile(raw, path, "exec"), module.__dict__)
+    return module
 
 
 def boot(code):
-    modules = {}
-    for name in ("baseline", "containment"):
-        path = HERE / f"{name}.py"
-        raw, _ = bounded_read(path, MIB)
-        require(sha(raw) == code[path.name], f"code digest mismatch: {path.name}")
-        module = types.ModuleType(name)
-        exec(compile(raw, path, "exec"), module.__dict__)
-        modules[name] = module
-    return modules["baseline"], modules["containment"]
+    return verified_module("baseline", code), verified_module("containment", code)
+
+
+def sealed_source(name, raw):
+    fd = os.memfd_create(name, os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
+    try:
+        with os.fdopen(os.dup(fd), "wb") as stream:
+            stream.write(raw)
+        os.lseek(fd, 0, os.SEEK_SET)
+        fcntl.fcntl(fd, fcntl.F_ADD_SEALS,
+                    fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL)
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def digest_pin(value):
+    return isinstance(value, str) and len(value) == 64 and all(c in "0123456789abcdef" for c in value)
+
+
+def absolute_name(value):
+    return (isinstance(value, str) and value.startswith("/") and not value.startswith("//") and value != "/"
+            and "\0" not in value and value == str(Path(value)) and ".." not in Path(value).parts)
+
+
+def validate_release(doc, now):
+    require(isinstance(doc, dict) and type(doc.get("schema")) is int and doc["schema"] == 2,
+            "unsupported release schema")
+    require(type(doc.get("expires_unix")) is int and doc["expires_unix"] > now, "release expired or invalid")
+    purpose = doc.get("purpose")
+    common = {"schema", "code", "execution", "checkout", "output", "purpose", "expires_unix"}
+    qualification = {"qualification_seconds"}
+    fixture = {"phases", "qualification_receipt", "qualification_sha256", "qualification_release_sha256",
+               "audit", "inventory", "dependencies_sha256", "evidence_parent_acl"}
+    require(purpose in ("qualification", "configuration", "fixtures"), "unsupported release purpose")
+    require(doc.keys() == common | (qualification if purpose == "qualification" else fixture),
+            "missing or unexpected release fields")
+    code = doc["code"]
+    require(isinstance(code, dict) and code.keys() == CODE_NAMES and all(map(digest_pin, code.values())),
+            "invalid source pin set")
+    execution = doc["execution"]
+    pins = {"inventory_sha256", "network_preflight_sha256", "historical_helper_sha256"}
+    require(isinstance(execution, dict) and execution.keys() == pins | {"inventory_schema"}
+            and type(execution["inventory_schema"]) is int and execution["inventory_schema"] == 2
+            and all(digest_pin(execution[key]) for key in pins), "invalid execution identity")
+    checkout = doc["checkout"]
+    require(isinstance(checkout, dict)
+            and checkout.keys() == {"branch", "head", "tree", "index", "tracked_count",
+                                    "tracked_sha256", "status", "ignored_sha256"}
+            and all(digest_pin(checkout[name]) for name in ("index", "tracked_sha256", "ignored_sha256"))
+            and isinstance(checkout["branch"], str) and bool(checkout["branch"])
+            and all(isinstance(checkout[name], str) and len(checkout[name]) == 40
+                    and all(c in "0123456789abcdef" for c in checkout[name]) for name in ("head", "tree"))
+            and type(checkout["tracked_count"]) is int and checkout["tracked_count"] > 0
+            and isinstance(checkout["status"], list)
+            and all(isinstance(item, str) for item in checkout["status"]), "invalid frozen checkout identity")
+    require(absolute_name(doc["output"]) and not Path(doc["output"]).is_relative_to(REPO)
+            and not Path(doc["output"]).is_relative_to("/workspaces/citymind-reports"), "invalid authorized output")
+    if purpose == "qualification":
+        require(type(doc["qualification_seconds"]) is int and doc["qualification_seconds"] == 150,
+                "invalid qualification duration")
+    else:
+        require(all(digest_pin(doc[name]) for name in ("qualification_sha256", "qualification_release_sha256",
+                                                     "dependencies_sha256"))
+                and absolute_name(doc["qualification_receipt"])
+                and isinstance(doc["audit"], dict) and isinstance(doc["evidence_parent_acl"], dict)
+                and isinstance(doc["inventory"], list)
+                and all(isinstance(item, str) for item in doc["inventory"])
+                and isinstance(doc["phases"], dict)
+                and all(isinstance(policy, dict) for policy in doc["phases"].values()), "invalid fixture data")
+        require(len(doc["inventory"]) == len(set(doc["inventory"])) == 96,
+                "unexpected I1 fixture inventory size or duplicates")
+        stages = release_phases(doc)
+        fields = {"discover_configuration"} if purpose == "configuration" else {"configuration"}
+        require(all(doc["phases"][phase].keys() == fields for phase in stages),
+                "unsupported or contradictory phase policy fields")
 
 
 def release(path, pin):
+    require(path.is_absolute() and not path.is_relative_to(REPO) and not path.is_relative_to("/tmp"),
+            "invalid external release path")
     raw, metadata = bounded_read(path, RELEASE_LIMIT)
-    require(path.is_absolute() and not path.is_relative_to(REPO) and not path.is_relative_to("/tmp")
-            and path.resolve(strict=True) == path and stat.S_IMODE(metadata.st_mode) == 0o600
-            and metadata.st_uid == os.getuid() and sha(raw) == pin, "invalid external release input")
+    require(stat.S_IMODE(metadata.st_mode) == 0o600 and metadata.st_uid == os.getuid()
+            and sha(raw) == pin, "invalid external release input")
     doc = decode(raw)
-    require(doc["schema"] == 1 and time.time() < doc["expires_unix"], "release invalid or expired")
-    for name in ("runner.py", "evidence_plugin.py", "synthetic.py", "test_contract.py"):
-        require(sha(bounded_read(HERE / name, MIB)[0]) == doc["code"][name], f"code drift: {name}")
+    validate_release(doc, time.time())
+    for name in sorted(CODE_NAMES):
+        verified_bytes(HERE / name, doc["code"][name])
     return doc
+
+
+def verify_execution(doc, deadline, baseline):
+    execution = doc["execution"]
+    require(dict(os.environ) == BOOT_ENV and sys.flags.isolated and sys.flags.no_site
+            and sys.dont_write_bytecode and os.path.samefile("/proc/self/exe", SYS_PYTHON),
+            "unexpected runner interpreter or launch environment")
+    require(execution["historical_helper_sha256"] == baseline.PREPARATION_SHA,
+            "historical helper differs from the accepted scope")
+    verified_bytes(baseline.PREPARATION, execution["historical_helper_sha256"])
+    verified_bytes(REPO / "scripts/evidence/network_preflight.sh", execution["network_preflight_sha256"])
+    prep = baseline.checked_module(baseline.PREPARATION, baseline.PREPARATION_SHA, "prior_integrity")
+    _, checkout = baseline.checkout(deadline, prep)
+    require(checkout == doc["checkout"], "pinned checkout drift")
+    verifier = verified_module("execution_inputs", doc["code"])
+    observed = verifier.inventory(deadline, HERE)
+    require(sha(verifier.encode(observed)) == execution["inventory_sha256"],
+            "execution inventory drift")
+    verifier.require_resolved(observed)
+    require(time.monotonic() < deadline, "execution authentication exceeded its deadline")
+    return execution
 
 
 def workload(baseline, phase):
@@ -135,7 +276,15 @@ def init(args, doc, baseline, kernel):
     boundary, mount_id = kernel.prepare_root(args.root, args.scratch,
                                               baseline.READONLY_SOURCES,
                                               decode(args.parent), REPO, args.control)
-    kernel.offline(REPO, baseline.PYTHON, decode(args.parent)["net"])
+    for name in ("evidence_plugin.py", "synthetic.py", "test_contract.py"):
+        verified_bytes(HERE / name, doc["code"][name])
+    helper = verified_bytes(REPO / "scripts/evidence/network_preflight.sh",
+                            doc["execution"]["network_preflight_sha256"])
+    helper_fd = sealed_source("citymind-network-preflight", helper)
+    try:
+        kernel.offline(baseline.PYTHON, decode(args.parent)["net"], helper_fd)
+    finally:
+        os.close(helper_fd)
     channel.send(encode({"namespaces": boundary, "scratch_mount": mount_id}))
     require(channel.recv(16) == b"START", "guardian lost before permit")
     kernel.prctl(4, 0)  # Prevent worker access to PID 1's control descriptors.
@@ -509,15 +658,15 @@ def run_phase(args, doc, baseline, kernel, phase, scratch_root, output, storage,
     with guardian, child, selectors.DefaultSelector() as streams:
         guardian.setsockopt(socket.SOL_SOCKET, socket.SO_PASSCRED, 1)
         argv = ["/usr/bin/unshare", "--user", "--map-root-user", "--pid", "--net", "--mount",
-                "--fork", "--kill-child=SIGKILL", "--", SYS_PYTHON, "-ISB", __file__,
-                "--release", str(args.release), "--release-sha256", args.release_sha256, "init",
+                "--fork", "--kill-child=SIGKILL", "--", SYS_PYTHON, "-ISB", "-c", INIT_BOOT,
+                str(args.runner_fd), doc["code"]["runner.py"], __file__, "--release", str(args.release), "--release-sha256", args.release_sha256, "init",
                 "--root", str(root), "--scratch", str(scratch), "--control", str(control),
                 "--parent", encode(parent).decode(), "--phase", phase, "--deadline",
                 str(deadline),
                 "--fd", str(child.fileno())]
         launcher = subprocess.Popen(argv, env=BOOT_ENV, cwd="/", stdin=subprocess.DEVNULL,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                    pass_fds=(child.fileno(),))
+                                    pass_fds=(child.fileno(), args.runner_fd))
         child.close()
         try:
             streams.register(guardian, selectors.EVENT_READ, "control")
@@ -717,8 +866,14 @@ def verify_qualification(doc):
             and doc["qualification_sha256"] == sha(qualification),
             "Owner qualification receipt drift")
     qualified = decode(qualification)
-    require(qualified["code"] == doc["code"] and qualified["result"] == "PASS"
-            and qualified["outer_exit"] == 0 and 0 < qualified["elapsed_seconds"] <= 150
+    require(type(qualified.get("schema")) is int and qualified["schema"] == 2
+            and qualified.get("execution") == doc["execution"]
+            and qualified.get("checkout") == doc["checkout"]
+            and qualified.get("qualification_release_sha256") == doc["qualification_release_sha256"]
+            and qualified["code"] == doc["code"] and qualified["result"] == "PASS"
+            and type(qualified["outer_exit"]) is int and qualified["outer_exit"] == 0
+            and type(qualified["elapsed_seconds"]) in (int, float)
+            and 0 < qualified["elapsed_seconds"] <= 150
             and qualified["cases"] == [f"Q{number}" for number in range(1, 10)],
             "C2 qualification was incomplete or used different code")
     observed_path = Path(qualified["observations"])
@@ -729,6 +884,10 @@ def verify_qualification(doc):
     cases = ["Q1", "Q2-pass", "Q2-fail", "Q3", "Q4", "Q5", "Q6-init", "Q6-launcher",
              *QUALIFICATION_DEATHS, "Q8", "Q9"]
     require(sha(data) == qualified["observations_sha256"]
+            and type(observed.get("schema")) is int and observed["schema"] == 2
+            and observed.get("execution") == doc["execution"]
+            and observed.get("checkout") == doc["checkout"]
+            and observed.get("qualification_release_sha256") == doc["qualification_release_sha256"]
             and observed["code"] == doc["code"] and observed["status"] == "Q1_TO_Q9_OBSERVATIONS"
             and [case["case"] for case in observed["cases"]] == cases
             and observed["start"] < observed["published"] <= observed["deadline"]
@@ -755,11 +914,13 @@ def release_phases(doc):
     return tuple(PHASE_SECONDS)
 
 
-def guardian(args, doc, baseline, kernel):
+def guardian(args, doc, baseline):
     stages = release_phases(doc)
     verify_qualification(doc)
     require(min(shutil.disk_usage(path).free for path in (REPO, Path("/tmp"), args.output))
             >= RESERVE + AGGREGATE, "insufficient preflight disk headroom")
+    verify_execution(doc, args.deadline - 3, baseline)
+    kernel = verified_module("containment", doc["code"])
     before = integrity(doc, args.deadline - 3, baseline)
     observer = select.poll()
     observer.register(args.fd, select.POLLIN | select.POLLHUP | select.POLLERR)
@@ -878,7 +1039,7 @@ def observer_failure_phase(output, phases):
 def observe(args, doc):
     expected_phases = release_phases(doc)
     expected_state = "CONFIGURATION_CANDIDATE" if doc["purpose"] == "configuration" else "PROVISIONAL"
-    start = time.monotonic()
+    start = getattr(args, "started", time.monotonic())
     deadline = start + 600
     args.output = Path(doc["output"])
     require(args.output.is_absolute() and args.output.parent.resolve(strict=True) == args.output.parent
@@ -893,10 +1054,11 @@ def observe(args, doc):
     status = None
     classification = "GUARDIAN_ERROR"
     try:
-        baseline, kernel = boot(doc["code"])
+        baseline = verified_module("baseline", doc["code"])
         # The guardian inherits the authenticated dispatch, output and deadline.
         # There is no CLI entry point that can replace these values.
-        pid = start_observed_guardian(lambda: guardian(args, doc, baseline, kernel), listening)
+        runner_fds = (args.runner_fd,) if hasattr(args, "runner_fd") else ()
+        pid = start_observed_guardian(lambda: guardian(args, doc, baseline), listening, runner_fds)
         listening = None
         status = wait_control(pid, deadline - 3)
         pid = None
@@ -962,7 +1124,7 @@ def qualification_death(args, doc, baseline, kernel, state, output, case, end):
         return 0
 
     def observed_dispatch():
-        guardian_pid = start_observed_guardian(dispatch, read_end, (probe.fileno(),))
+        guardian_pid = start_observed_guardian(dispatch, read_end, (probe.fileno(), args.runner_fd))
         probe.close()
         return wait_control(guardian_pid, end)
 
@@ -970,13 +1132,13 @@ def qualification_death(args, doc, baseline, kernel, state, output, case, end):
     observation.mkdir(mode=0o700)
     try:
         if observer_is_victim:
-            victim = fork_control(observed_dispatch, (read_end, write_end, probe.fileno()))
+            victim = fork_control(observed_dispatch, (read_end, write_end, probe.fileno(), args.runner_fd))
             os.close(read_end)
             read_end = None
             os.close(write_end)
             write_end = None
         else:
-            victim = start_observed_guardian(dispatch, read_end, (probe.fileno(),))
+            victim = start_observed_guardian(dispatch, read_end, (probe.fileno(), args.runner_fd))
             read_end = None
         probe.close()
         control.settimeout(max(0.001, end - time.monotonic()))
@@ -1079,18 +1241,21 @@ def qualification_deadline(args, doc, baseline, kernel, state, output, case):
     raise RuntimeError("qualification deadline unexpectedly succeeded")
 
 
-def qualify(args, doc, baseline, kernel):
+def qualify(args, doc, baseline):
     require(doc["purpose"] == "qualification" and doc["qualification_seconds"] == 150
             and os.getuid() == os.getgid() == 1000, "Owner synthetic qualification release required")
-    start = time.monotonic()
+    start = args.started
     args.deadline = start + doc["qualification_seconds"]
     output = Path(doc["output"])
     require(output.is_absolute() and output.parent.resolve(strict=True) == output.parent
             and not output.is_relative_to("/workspaces/citymind-reports"), "invalid qualification destination")
     require(min(shutil.disk_usage(path).free for path in (REPO, Path("/tmp"), output.parent))
             >= RESERVE + AGGREGATE, "insufficient synthetic preflight disk headroom")
+    execution = verify_execution(doc, args.deadline - 3, baseline)
+    kernel = verified_module("containment", doc["code"])
     prior = baseline.checked_module(baseline.PREPARATION, baseline.PREPARATION_SHA, "prior_integrity")
     prior.executable_snapshot()
+    require(time.monotonic() < args.deadline - 3, "qualification pre-dispatch deadline exceeded")
     output.mkdir(mode=0o700)
     require(not os.listxattr(output) and stat.S_IMODE(output.stat().st_mode) == 0o700,
             "unsafe qualification output")
@@ -1117,7 +1282,9 @@ def qualify(args, doc, baseline, kernel):
         # actual outer wait before authorizing a collector or fixture run.
         secure_cleanup(state, (owned.st_dev, owned.st_ino))
         publish(output / "qualification-observations.json", encode({
-            "schema": 1, "code": doc["code"], "cases": cases, "status": "Q1_TO_Q9_OBSERVATIONS",
+            "schema": 2, "code": doc["code"], "execution": execution, "checkout": doc["checkout"],
+            "qualification_release_sha256": args.release_sha256, "cases": cases,
+            "status": "Q1_TO_Q9_OBSERVATIONS",
             "start": start, "deadline": args.deadline, "published": time.monotonic(),
             "qualification_seconds": doc["qualification_seconds"],
         }))
@@ -1129,6 +1296,7 @@ def qualify(args, doc, baseline, kernel):
 
 
 def main():
+    started = globals().get("OWNER_STARTED", time.monotonic())
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--release", required=True, type=Path)
     parser.add_argument("--release-sha256", required=True)
@@ -1150,13 +1318,24 @@ def main():
             # The outer guardian already authenticated this release before
             # launching init. The inner read uses mapped uid 0.
         doc = release(args.release, args.release_sha256)
-        if args.action == "observe":
-            require(os.getuid() == os.getgid() == 1000, "unexpected Owner identity")
-            return observe(args, doc)
-        baseline, kernel = boot(doc["code"])
-        if args.action == "qualify":
-            return qualify(args, doc, baseline, kernel)
-        return init(args, doc, baseline, kernel)
+        expected_purpose = {"observe": {"configuration", "fixtures"}, "qualify": {"qualification"}}
+        if args.action == "init":
+            baseline, kernel = boot(doc["code"])
+            return init(args, doc, baseline, kernel)
+        require(doc["purpose"] in expected_purpose[args.action] and os.getuid() == os.getgid() == 1000,
+                "release purpose or Owner identity does not authorize dispatch")
+        args.started = started
+        runner = globals().get("OWNER_RUNNER_BYTES")
+        require(isinstance(runner, bytes) and sha(runner) == doc["code"]["runner.py"],
+                "the executing runner was not loaded from an Owner-pinned byte snapshot")
+        args.runner_fd = sealed_source("citymind-namespace-runner", runner)
+        try:
+            if args.action == "observe":
+                return observe(args, doc)
+            baseline = verified_module("baseline", doc["code"])
+            return qualify(args, doc, baseline)
+        finally:
+            os.close(args.runner_fd)
     except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as error:
         print(f"C2 {args.action} failed: {error}", file=sys.stderr)
         return 1
