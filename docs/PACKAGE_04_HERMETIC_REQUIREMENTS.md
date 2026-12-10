@@ -40,24 +40,43 @@ each socket operation to the remaining deadline. A running Python thread
 cannot be forcibly killed through task cancellation. The current network
 trust and DNS limitations remain tracked under V9-08.
 
-## Q3, Q4 and Q7 production control requirements
+## Q1 through Q9 acceptance and evidence
 
-These rows restore the case predicates from the independent I1 R2
-preimplementation matrix, section 11. The other cases retain their existing
-acceptance criteria and the entire qualification retains its 150-second limit
-and zero automatic retries.
+These rows preserve the independent preimplementation matrix. The Owner
+observes the actual process exit and elapsed time. The configured aggregate
+is 150 seconds with zero retries. A case that loses identity or exceeds its
+bound fails and retains bounded evidence.
 
-| Case | Required later runtime observation | Implementation |
+| Case | Required future runtime evidence | Candidate location |
 | --- | --- | --- |
-| Q3, at most 10 seconds | Synthetic pytest collection enters the blocking module before the deadline. The production stage gate refuses execution. The forbidden dispatch marker and the fixture execution marker are absent. Observe COLLECTION_TIMEOUT, launcher nonzero wait, PID 1 termination on its pidfd, and structured non-success. | `runner.py:371`, `:378`, `:452` and `:1046` run and classify the phase, record both markers and carry the failure through the production stage loop at `:788`. |
-| Q4, at most 10 seconds | Synthetic pytest collection completes and passes the ledger check. Its ordered item identity and configuration feed execution. Observe the execution marker, EXECUTION_TIMEOUT, launcher nonzero wait, PID 1 termination and no success record for the blocked phase. | `runner.py:452`, `:665`, `:788` and `:1046` stage the fixture, validate and pass collection state, and accept only observed execution timeout and teardown. |
-| Q7, at most 18 seconds across four windows | Kill the bound guardian or the actual lifecycle observer before and after the permit, with the independent controller alive. Before-permit cases show no permit. After-permit cases observe the started worker and descendant. Observe PID 1 and descendant termination, real guardian and launcher waits or explicit missing observation, and a surviving-controller non-success record. | `runner.py:407`, `:425`, `:832`, `:838`, `:856` and `:948` transfer and validate live pidfds, share observer dispatch and phase-loss handling with production, and retain actual wait evidence. |
+| Q1 | Independently observed combined user, PID, network and mount boundaries, maps, private proc, and offline IPv4/IPv6 conditions. Writable scratch, disposable read-only create/open denial, alias/link restrictions, dropped authority and unchanged sentinel identity. Child and launcher exit zero and namespace teardown. Authoritative limit 15 s. | `containment.prepare_root`, `containment.offline`, `synthetic.test_boundary`, Q1 block in `synthetic.main`, and `runner.run_phase`. |
+| Q2 | Separate child exit 0 and 7, with verified launcher/PID 1 waits and no surviving sentinel writer. Failing worker produces terminal non-success. Shared cap 12 s. | Q2 cases in `runner.qualify`, exact child and launcher statuses in `runner.run_phase`, and `synthetic.leave_descendant`. |
+| Q3 | Synthetic pytest collection blocks. The actual stage gate denies execution. The forbidden dispatch and fixture execution markers are absent. COLLECTION_TIMEOUT, observed abort status, launcher reap and PID 1 termination. Limit 10 s. | `runner.qualification_deadline`, `runner.run_stages`, `runner.require_phase_active` and `runner.teardown_phase`. |
+| Q4 | Synthetic collection ledger is accepted, order and effective configuration feed the actual execution gate, and execution blocks. EXECUTION_TIMEOUT, actual abort status, verified namespace teardown and no success record for execution. Limit 10 s. | `runner.qualification_deadline`, `runner.ledger`, `runner.run_stages` and structured phase failure in `runner.run_phase`. |
+| Q5 | A synthetic new session and double-fork descendant are observed, all retained descendant pidfds terminate and the launcher reaps. Unreliable membership fails. Limit 12 s. | `synthetic.leave_descendant` and retained descendant pidfds in `runner.run_phase`. |
+| Q6 | Two distinct cases kill verified namespace PID 1 or the verified launcher. Preserve signal path, actual launcher status and teardown of init and recorded descendants. Shared cap 16 s. | Q6 cases in `runner.qualify` and guarded signal and wait paths in `runner.run_phase`. |
+| Q7 | Guardian and observer death before and after permit. Before-permit cases grant no permit. During-execution cases establish worker and descendant admission. The independent survivor observes actual waits and terminal handles or records missing evidence. Cap 18 s across four windows. | `runner.qualification_death`, `runner.arm_death_probe`, `runner.receive_death_probe`, and production observer-loss and failure publication paths. |
+| Q8 | Controlled hard-link aliases, a deleted-open inode and hard per-file extension refusal. Count one inode and exact logical/allocated bytes, distinguish resource, cleanup and publication failures, and verify teardown. Authoritative limit 16 s. | `synthetic.sample_files`, `runner.Storage.sample`, `runner.account_deleted_mappings` and separate host cleanup/publication refusal contracts. |
+| Q9 | Native pytest autoload with approved plugin identities, late registration detection, exact ordered items and passing phase ledger. Reject missing inventory, reordered items, deselection, warnings, collection errors, skip, xfail and xpass. The real 96-item collection check remains separately authorized. Limit 20 s. | `test_contract.test_native_plugin_gates_exact_collection_and_execution`, `evidence_plugin.Workload` and `runner.ledger`. |
 
-The tests in `scripts/p04_harness/test_control_paths.py` run only on the host.
-They use ordinary child processes for pidfds and reap observations and mock
-phase workloads for gate and publication assertions. The authenticated release,
-kernel namespace observation and actual 150-second runtime measurement remain
-independent qualification requirements.
+Root and bind mounts retain private propagation, the no-writable-alias
+policy, restricted proc and dev exposure and prevention of regained mount
+authority. The additional Q1 probe uses disposable scratch and a read-only
+bind. Historical audit and evidence files are outside write probes.
+
+The sampled high-water accounting reports independent logical and allocated
+values, deduplicated by device and inode. A deleted mapping is accounted
+through an already observed inode or a readable matching map_files record.
+An unobservable mapped-only scratch allocation fails closed. Descriptors
+held solely in a Unix socket queue remain a qualification blocker in the
+current environment. These observations cannot establish a hard aggregate
+quota, and no residual-risk exception applies.
+
+The candidate schedules paired Q2 and Q6 windows within their original caps,
+shares Q7's 18-second envelope, and uses the authoritative 20-second Q9 cap.
+The resulting nominal case caps sum to 122 seconds. Actual namespace timing,
+including pre-dispatch inventory authentication and teardown, remains an
+independent qualification requirement.
 
 ## Completion 06B release and runtime input binding
 

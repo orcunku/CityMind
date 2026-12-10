@@ -83,7 +83,11 @@ def sample_files():
         time.sleep(0.45)
         source.unlink()
         duplicate.unlink()
-        Path("/tmp/deleted-open").touch()
+        info = os.fstat(stream.fileno())
+        marker = Path("/tmp/deleted-open")
+        pending = marker.with_suffix(".pending")
+        pending.write_text(json.dumps({"logical": info.st_size, "allocated": info.st_blocks * 512}))
+        pending.rename(marker)
         time.sleep(0.45)
     with Path("/tmp/large-file").open("wb") as stream:
         try:
@@ -97,6 +101,18 @@ def sample_files():
 def main():
     case = json.loads(Path("/phase-control.json").read_bytes())["synthetic"]
     test_boundary()
+    if case == "Q1":
+        isolated = Path("/disposable-readonly")
+        check((isolated / "sentinel").read_bytes() == b"CityMind disposable sentinel",
+              "unexpected disposable sentinel")
+        deny_write(isolated / "sentinel")
+        try:
+            with (isolated / "new-entry").open("xb"):
+                pass
+        except OSError as exc:
+            check(exc.errno in {errno.EROFS, errno.EPERM, errno.EACCES}, "unexpected creation error")
+        else:
+            raise RuntimeError("protected disposable mount admitted file creation")
     if case in {"Q2-pass", "Q2-fail", "Q5", "Q6-init", "Q6-launcher", "Q7-guardian", "Q7-observer"}:
         leave_descendant()
     if case in {"Q3", "Q4", "Q6-init", "Q6-launcher", "Q7-guardian", "Q7-observer"}:

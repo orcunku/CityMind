@@ -62,7 +62,7 @@ def mount_source_identity(path):
     return (info.st_dev, info.st_ino, info.st_mode)
 
 
-def prepare_root(root, scratch, sources, parent_namespaces, repo, control):
+def prepare_root(root, scratch, sources, parent_namespaces, repo, control, *, probe_directory=None):
     require(os.getpid() == 1 and os.getuid() == os.getgid() == 0, "C2 init mapping")
     inside = namespace_identifiers()
     require(all(inside[name] != original for name, original in parent_namespaces.items()),
@@ -92,6 +92,16 @@ def prepare_root(root, scratch, sources, parent_namespaces, repo, control):
     (root / "phase-control.json").touch()
     bind(control, root / "phase-control.json", readonly | MS_NOEXEC)
     expected["/phase-control.json"] = {"ro", "nosuid", "nodev", "noexec"}
+    if probe_directory is not None:
+        require(probe_directory == control.parent / "disposable-readonly"
+                and probe_directory.resolve(strict=True) == probe_directory, "invalid disposable probe source")
+        target = root / "disposable-readonly"
+        target.mkdir()
+        identity = mount_source_identity(probe_directory)
+        bind(probe_directory, target, readonly | MS_NOEXEC)
+        require(mount_source_identity(target) == identity, "disposable probe bind changed")
+        source_ids[Path("/disposable-readonly")] = identity
+        expected["/disposable-readonly"] = {"ro", "nosuid", "nodev", "noexec"}
     for alias in ("bin", "sbin", "lib", "lib64"):
         (root / alias).symlink_to("usr/" + alias)
     (root / "dev").mkdir()

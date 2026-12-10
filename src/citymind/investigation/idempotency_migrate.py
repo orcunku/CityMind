@@ -146,13 +146,15 @@ def _insert_guard(table, predicate, *, initial="0"):
 
 
 def _schema(role):
-    incident = role == "incident"
-    proof = f"investigation_{role}_proofs_v1"
-    native, ref, pk = (
-        ("incidents", "incident_id", "id")
-        if incident
-        else ("investigations", "investigation_id", "investigation_id")
-    )
+    if role == "incident":
+        incident = True
+        proof, native, ref, pk = "investigation_incident_proofs_v1", "incidents", "incident_id", "id"
+    elif role == "history":
+        incident = False
+        proof, native, ref, pk = ("investigation_history_proofs_v1", "investigations",
+                                  "investigation_id", "investigation_id")
+    else:
+        raise StoreUnavailable("Unsupported idempotency store role")
     new_identity = f"{ref}=NEW.{pk}"
     if not incident:
         # A REPLACE can also evict a history row through its integer rowid.

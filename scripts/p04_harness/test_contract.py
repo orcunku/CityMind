@@ -140,41 +140,88 @@ class Contract(unittest.TestCase):
 
     def test_native_plugin_gates_exact_collection_and_execution(self):
         fixture = self.root / "test_synthetic.py"
-        fixture.write_text("from pathlib import Path\n\ndef test_synthetic():\n"
-                           "    Path('executed').write_text('called')\n")
-        identity = "synthetic/test_synthetic.py::test_synthetic"
-        control = {"file": str(fixture), "canonical_file": "synthetic/test_synthetic.py",
-                   "inventory": [identity], "phase": "collection", "order": None,
-                   "ledger": str(self.root / "ledger.json"), "configuration": None}
+        conftest = self.root / "conftest.py"
+        conftest.write_text(
+            "from pathlib import Path\nimport pytest\n"
+            "@pytest.hookimpl(tryfirst=True)\n"
+            "def pytest_runtestloop(session):\n"
+            "    if Path('late-enable').is_file():\n"
+            "        session.config.pluginmanager.register(object(), 'synthetic-late')\n"
+        )
+        source = ("from pathlib import Path\nimport pytest\n"
+                  "def test_synthetic():\n"
+                  "    Path('executed').write_text('first')\n"
+                  "def test_second():\n"
+                  "    with Path('executed').open('a') as marker:\n"
+                  "        marker.write(' second')\n"
+                  "invalid = Path('invalid-enable').is_file()\n"
+                  "def test_skip():\n"
+                  "    if invalid: pytest.skip('synthetic skip')\n"
+                  "def test_xfail():\n"
+                  "    if invalid: pytest.xfail('synthetic xfail')\n"
+                  "@pytest.mark.xfail(condition=invalid, reason='synthetic xpass')\n"
+                  "def test_xpass():\n"
+                  "    pass\n")
+        fixture.write_text(source)
+        prefix = "synthetic/test_synthetic.py"
+        order = [f"{prefix}::{name}" for name in ("test_synthetic", "test_second", "test_skip", "test_xfail", "test_xpass")]
+        marker = self.root / "executed"
+        control = {"file": str(fixture), "canonical_file": prefix, "inventory": order,
+                   "phase": "collection", "order": None, "ledger": str(self.root / "ledger.json"),
+                   "configuration": None}
         rejected, discovered = self.invoke_plugin(control, "collection")
         self.assertNotEqual(rejected.returncode, 0)
         self.assertIsNotNone(discovered["configuration"])
+        if os.getenv("CITYMIND_CONTRACT_AUTOLOAD") == "1":
+            self.assertEqual(discovered["configuration"]["entry_points"],
+                             [["anyio", "4.16.0"], ["langsmith", "0.16.10"]])
         approved = {**control, "configuration": discovered["configuration"]}
         collected, ledger = self.invoke_plugin(approved, "collection")
         self.assertEqual(collected.returncode, 0, collected.stderr.decode())
         self.assertEqual(ledger["events"], [])
+        self.assertEqual(ledger["order"], order)
         self.assertEqual(ledger["configuration"], ledger["final_configuration"])
-        self.assertFalse((self.root / "executed").exists())
-        approved.update(phase="execution", order=[identity])
-        bad, ledger = self.invoke_plugin({**approved, "inventory": []}, "execution")
-        self.assertNotEqual(bad.returncode, 0)
-        self.assertFalse((self.root / "executed").exists())
+        self.assertFalse(marker.exists())
+        approved.update(phase="execution", order=order)
+        for policy in ({"inventory": []}, {"order": order[::-1]}):
+            bad, _ = self.invoke_plugin({**approved, **policy}, "execution")
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertFalse(marker.exists())
         deselected, ledger = self.invoke_plugin(approved, "execution", "-k", "does_not_match")
         self.assertNotEqual(deselected.returncode, 0)
-        self.assertIn(["deselected", 1], ledger["problems"])
-        self.assertFalse((self.root / "executed").exists())
-        original = fixture.read_text()
-        fixture.write_text("import warnings\nwarnings.warn('synthetic collection warning')\n" + original)
-        warning, ledger = self.invoke_plugin(approved, "execution")
-        self.assertNotEqual(warning.returncode, 0)
-        self.assertFalse((self.root / "executed").exists())
-        fixture.write_text(original)
+        self.assertIn(["deselected", len(order)], ledger["problems"])
+        self.assertFalse(marker.exists())
+        for preamble in ("import warnings\nwarnings.warn('synthetic collection warning')\n",
+                         "raise RuntimeError('synthetic collection error')\n"):
+            fixture.write_text(preamble + source)
+            failed, _ = self.invoke_plugin(approved, "execution")
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertFalse(marker.exists())
+        fixture.write_text(source)
+        (self.root / "late-enable").touch()
+        late, ledger = self.invoke_plugin(approved, "execution")
+        self.assertNotEqual(late.returncode, 0)
+        self.assertIn(["late_registration", "synthetic-late"], ledger["problems"])
+        self.assertFalse(marker.exists())
+        (self.root / "late-enable").unlink()
         result, ledger = self.invoke_plugin(approved, "execution")
         self.assertEqual(result.returncode, 0, result.stderr.decode())
-        self.assertEqual([event[1] for event in ledger["events"]], ["start", "setup", "call", "teardown", "finish"])
+        self.assertEqual([event[1] for event in ledger["events"]],
+                         ["start", "setup", "call", "teardown", "finish"] * len(order))
         self.assertTrue(all(event[2] for event in ledger["events"]))
         self.assertEqual(ledger["configuration"], ledger["final_configuration"])
-        self.assertTrue((self.root / "executed").is_file())
+        self.assertEqual(marker.read_text(), "first second")
+
+        (self.root / "invalid-enable").touch()
+        invalid, outcomes = self.invoke_plugin(approved, "execution")
+        for summary in (b"1 skipped", b"1 xfailed", b"1 xpassed"):
+            self.assertIn(summary, invalid.stdout)
+        for test in ("test_skip", "test_xfail", "test_xpass"):
+            self.assertTrue(any(event[0].endswith(f"::{test}") and event[1] == "call"
+                                and event[2] is False for event in outcomes["events"]))
+        with self.assertRaises(RuntimeError):
+            RUNNER["ledger"](Path(approved["ledger"]), approved, "execution", order)
+
 
 
 if __name__ == "__main__":

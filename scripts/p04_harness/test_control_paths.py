@@ -146,6 +146,73 @@ class ControlPaths(unittest.TestCase):
                     process.kill()
                 process.wait(timeout=3)
 
+    def test_private_output_rejects_shared_and_preexisting_destinations(self):
+        create = RUNNER["create_private_output"]
+        target = self.root / "authorized"
+        create(target)
+        self.assertEqual(target.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(os.listxattr(target), [])
+        with self.assertRaises(FileExistsError):
+            create(target)
+        shared = self.root / "shared"
+        shared.mkdir()
+        shared.chmod(0o770)
+        with self.assertRaisesRegex(RuntimeError, "Owner-private"):
+            create(shared / "child")
+        self.assertFalse((shared / "child").exists())
+        alias = self.root / "alias"
+        alias.symlink_to(shared)
+        with self.assertRaisesRegex(RuntimeError, "invalid report destination"):
+            create(alias / "child")
+
+    def test_mapped_unlinked_inode_is_deduplicated_or_fails_closed(self):
+        import mmap
+        import time
+
+        path = self.root / "mapped-scratch"
+        with path.open("w+b") as file:
+            file.truncate(8192)
+            mapping = mmap.mmap(file.fileno(), 8192)
+            info = os.fstat(file.fileno())
+            path.unlink()
+        self.addCleanup(mapping.close)
+        key = (info.st_dev, info.st_ino)
+        entries = {key: (info.st_size, info.st_blocks * 512)}
+        deleted = set()
+        deadline = time.monotonic() + 2
+        account = RUNNER["account_deleted_mappings"]
+        account(os.getpid(), info.st_dev, deadline, entries, deleted,
+                lambda observed: self.fail("mapping already covered by inode key"))
+        self.assertEqual(deleted, {key})
+        entries.clear()
+        deleted.clear()
+        def add(observed):
+            entries[(observed.st_dev, observed.st_ino)] = (observed.st_size, observed.st_blocks * 512)
+        try:
+            account(os.getpid(), info.st_dev, deadline, entries, deleted, add)
+        except RuntimeError as error:
+            self.assertIn("mapped-only deleted scratch allocation is unobservable", str(error))
+            self.assertEqual(entries, {})
+        else:
+            self.assertEqual(deleted, {key})
+            self.assertEqual(entries[key], (info.st_size, info.st_blocks * 512))
+
+    def test_sparse_hardlinks_are_counted_once_in_both_dimensions(self):
+        state = self.root / "state"
+        out = self.root / "output"
+        state.mkdir()
+        out.mkdir()
+        path = state / "sparse"
+        with path.open("wb") as file:
+            file.truncate(1024**2)
+        os.link(path, state / "alias")
+        entries = [item.stat() for item in (state, out, path)]
+        sample = RUNNER["Storage"](state, out)
+        sample.sample()
+        result = sample.results()
+        self.assertEqual(result["logical_peak"], sum(item.st_size for item in entries))
+        self.assertEqual(result["allocated_peak"], sum(item.st_blocks * 512 for item in entries))
+
     def test_observer_failure_does_not_invent_teardown(self):
         path = self.root / "observer-failure.json"
         RUNNER["publish_observer_failure"](self.root, "pin", "GUARDIAN_TIMEOUT", None)

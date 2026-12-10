@@ -325,6 +325,8 @@ def test_synthetic_storage_error_before_proof_rolls_back_native_row(
 
 
 def test_schema_checks_and_immutable_sql(pair, fixed_clock):
+    with pytest.raises(migration.StoreUnavailable, match="Unsupported idempotency store role"):
+        migration._schema("invalid-role")
     with operation_scope():
         ledger.execute_keyed(pair, KEY, FINGERPRINT, lambda: _plan("incident"))
     with closing(sqlite3.connect(pair["incident"].path)) as connection:

@@ -275,7 +275,8 @@ def init(args, doc, baseline, kernel):
     os.umask(0o077)
     boundary, mount_id = kernel.prepare_root(args.root, args.scratch,
                                               baseline.READONLY_SOURCES,
-                                              decode(args.parent), REPO, args.control)
+                                              decode(args.parent), REPO, args.control,
+                                              probe_directory=args.probe_directory)
     for name in ("evidence_plugin.py", "synthetic.py", "test_contract.py"):
         verified_bytes(HERE / name, doc["code"][name])
     helper = verified_bytes(REPO / "scripts/evidence/network_preflight.sh",
@@ -331,6 +332,45 @@ def process_members(init_pid, deadline):
                 continue
 
 
+def deleted_mapping_keys(lines, device, deadline):
+    """Identify deleted mapping candidates on the scratch backing device."""
+    device_pair = (os.major(device), os.minor(device))
+    for count, line in enumerate(lines):
+        require(count < 16384 and time.monotonic() < deadline, "mapping inventory limit")
+        fields = line.rstrip("\n").split(maxsplit=5)
+        require(len(fields) >= 5, "invalid mapping record")
+        if len(fields) != 6 or not fields[5].endswith(" (deleted)") or fields[4] == "0":
+            continue
+        major, minor = (int(value, 16) for value in fields[3].split(":"))
+        if (major, minor) == device_pair:
+            yield fields[0], int(fields[4])
+
+
+def account_deleted_mappings(pid, device, deadline, entries, deleted, add, *, process_fd=None):
+    if process_fd is None:
+        fd = os.open(f"/proc/{pid}", os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            account_deleted_mappings(pid, device, deadline, entries, deleted, add, process_fd=fd)
+        finally:
+            os.close(fd)
+        return
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
+    with os.fdopen(os.open("maps", flags, dir_fd=process_fd), "r",
+                   encoding="utf-8", errors="surrogateescape") as mappings:
+        for interval, inode in deleted_mapping_keys(mappings, device, deadline):
+            key = (device, inode)
+            if key not in entries:
+                try:
+                    metadata = os.stat(f"map_files/{interval}", dir_fd=process_fd)
+                except OSError as exc:
+                    raise RuntimeError("mapped-only deleted scratch allocation is unobservable") from exc
+                require(stat.S_ISREG(metadata.st_mode) and metadata.st_nlink == 0
+                        and (metadata.st_dev, metadata.st_ino) == key,
+                        "deleted mapping identity changed during sampling")
+                add(metadata)
+            deleted.add(key)
+
+
 class Storage:
     def __init__(self, state, output):
         self.state = state
@@ -340,6 +380,7 @@ class Storage:
         self.minimum_free = None
         self.max_gap = 0
         self.last = None
+        self.last_deleted = {"inodes": 0, "logical": 0, "allocated": 0}
 
     def sample(self, *, init_pid=None, scratch_mount=None):
         now = time.monotonic()
@@ -351,7 +392,9 @@ class Storage:
         def add(st):
             if stat.S_ISREG(st.st_mode):
                 require(st.st_size <= PER_FILE, "artifact exceeds per-file limit")
-            entries[(st.st_dev, st.st_ino)] = (st.st_size, st.st_blocks * 512)
+            key = (st.st_dev, st.st_ino)
+            old_logical, old_allocated = entries.get(key, (0, 0))
+            entries[key] = (max(old_logical, st.st_size), max(old_allocated, st.st_blocks * 512))
             require(len(entries) <= 16384, "storage inventory limit")
 
         flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
@@ -393,31 +436,55 @@ class Storage:
                 if pid == init_pid:
                     continue
                 try:
-                    with os.scandir(f"/proc/{pid}/fd") as files:
-                        for count, fd in enumerate(files):
-                            require(count < 4096 and time.monotonic() - now < INTERVAL,
-                                    "descriptor inventory limit")
-                            try:
-                                st = fd.stat()
-                                if stat.S_ISREG(st.st_mode) and st.st_nlink == 0:
-                                    info = Path(f"/proc/{pid}/fdinfo/{fd.name}").read_text()
-                                    ids = [row for row in info.splitlines() if row.startswith("mnt_id:")]
-                                    require(ids == [f"mnt_id:\t{scratch_mount}"] and st.st_dev == self.device,
-                                            "unattributed deleted open file")
-                                    require(fd.stat() == st, "deleted open descriptor changed during sampling")
-                                    add(st)
-                                    deleted.add((st.st_dev, st.st_ino))
-                            except FileNotFoundError:
-                                continue
+                    process_fd = os.open(f"/proc/{pid}", flags)
                 except FileNotFoundError:
                     continue
+                try:
+                    descriptors = os.open("fd", flags, dir_fd=process_fd)
+                    try:
+                        with os.scandir(descriptors) as files:
+                            for count, fd in enumerate(files):
+                                require(count < 4096 and time.monotonic() - now < INTERVAL,
+                                        "descriptor inventory limit")
+                                try:
+                                    st = fd.stat()
+                                    if stat.S_ISREG(st.st_mode) and st.st_nlink == 0:
+                                        info_fd = os.open(f"fdinfo/{fd.name}", os.O_RDONLY | os.O_NOFOLLOW |
+                                                          os.O_CLOEXEC, dir_fd=process_fd)
+                                        with os.fdopen(info_fd, "r") as stream:
+                                            info = stream.read(4097)
+                                        require(len(info) <= 4096, "oversized descriptor metadata")
+                                        ids = [row for row in info.splitlines() if row.startswith("mnt_id:")]
+                                        require(ids == [f"mnt_id:\t{scratch_mount}"] and st.st_dev == self.device,
+                                                "unattributed deleted open file")
+                                        require(fd.stat() == st, "deleted open descriptor changed during sampling")
+                                        add(st)
+                                        deleted.add((st.st_dev, st.st_ino))
+                                except FileNotFoundError:
+                                    continue
+                    finally:
+                        os.close(descriptors)
+                    account_deleted_mappings(pid, self.device, now + INTERVAL, entries, deleted, add,
+                                             process_fd=process_fd)
+                except FileNotFoundError:
+                    try:
+                        os.stat("stat", dir_fd=process_fd, follow_symlinks=False)
+                    except (FileNotFoundError, ProcessLookupError):
+                        pass
+                    else:
+                        raise RuntimeError("live process lost a required accounting view")
+                finally:
+                    os.close(process_fd)
         usage = [sum(row[index] for row in entries.values()) for index in (0, 1)]
         self.peak = [max(old, current) for old, current in zip(self.peak, usage, strict=True)]
         require(max(usage) <= AGGREGATE, "aggregate transient storage limit")
         free = min(shutil.disk_usage(path).free for path in (REPO, self.state, self.output))
         self.minimum_free = free if self.minimum_free is None else min(free, self.minimum_free)
         require(free >= RESERVE, "filesystem reserve breached")
-        return sum(entries[key][0] for key in deleted)
+        self.last_deleted = {"inodes": len(deleted),
+                             "logical": sum(entries[key][0] for key in deleted),
+                             "allocated": sum(entries[key][1] for key in deleted)}
+        return self.last_deleted["logical"]
 
     def results(self):
         return {"logical_peak": self.peak[0], "allocated_peak": self.peak[1],
@@ -502,6 +569,47 @@ def secure_cleanup(path, identity):
         raise RuntimeError("cleanup did not remove the owned root")
     finally:
         os.close(parent)
+
+
+def create_private_output(output):
+    """Create the authorized leaf under an existing Owner-private parent."""
+    require(output.is_absolute() and output.parent.resolve(strict=True) == output.parent
+            and not output.is_relative_to(REPO)
+            and not output.is_relative_to("/workspaces/citymind-reports"), "invalid report destination")
+    fd = os.open(output.parent, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        info = os.fstat(fd)
+        require(info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o700
+                and not os.listxattr(fd), "output parent must be Owner-private and ACL-free")
+        os.mkdir(output.name, mode=0o700, dir_fd=fd)
+        leaf = os.open(output.name, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+        try:
+            info = os.fstat(leaf)
+            on_path = output.lstat()
+            require(info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o700
+                    and not os.listxattr(leaf)
+                    and (info.st_dev, info.st_ino) == (on_path.st_dev, on_path.st_ino),
+                    "unsafe output leaf")
+        finally:
+            os.close(leaf)
+    finally:
+        os.close(fd)
+
+
+def private_scratch_root(prefix):
+    path = Path(tempfile.mkdtemp(prefix=prefix, dir="/tmp"))
+    fd = os.open(path, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        info = os.fstat(fd)
+        require(stat.S_IMODE(info.st_mode) == 0o700 and info.st_uid == os.getuid(),
+                "unexpected transient root metadata")
+        for acl in ("system.posix_acl_access", "system.posix_acl_default"):
+            if acl in os.listxattr(fd):
+                os.removexattr(fd, acl)
+        require(not os.listxattr(fd), "unexpected transient root attributes")
+    finally:
+        os.close(fd)
+    return path
 
 
 def capture_network_evidence(scratch):
@@ -600,7 +708,7 @@ def receive_death_probe(channel):
 
 def run_phase(args, doc, baseline, kernel, phase, scratch_root, output, storage, order, case=None, arm=None, synthetic_configuration=None):
     start = time.monotonic()
-    case_seconds = 4 if case in {"Q3", "Q4", "Q4-collection"} else 12
+    case_seconds = 4 if case in {"Q3", "Q4", "Q4-collection"} else 20 if case == "Q9" else 12
     deadline = min(start + (case_seconds if case else PHASE_SECONDS[phase]), args.deadline - 3)
     phase_deadline = deadline
     require(start < deadline, "no time available for a new phase")
@@ -643,6 +751,12 @@ def run_phase(args, doc, baseline, kernel, phase, scratch_root, output, storage,
                    "inventory": doc["inventory"], "ledger": str(STATE / "ledger.json")}
     control_bytes = encode(content)
     control.write_bytes(control_bytes)
+    probe_directory = None
+    if case == "Q1":
+        probe_directory = directory / "disposable-readonly"
+        probe_directory.mkdir()
+        (probe_directory / "sentinel").write_bytes(b"CityMind disposable sentinel")
+        probe_identity = baseline.identity((probe_directory / "sentinel").lstat())
     control_identity = baseline.identity(control.lstat())
     parent = kernel.namespace_identifiers()
     stdout = bytearray()
@@ -653,7 +767,7 @@ def run_phase(args, doc, baseline, kernel, phase, scratch_root, output, storage,
     permitted = False
     failure = None
     descendants = {}
-    observed_deleted_open = False
+    observed_deleted_open = None
     guardian, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
     with guardian, child, selectors.DefaultSelector() as streams:
         guardian.setsockopt(socket.SOL_SOCKET, socket.SO_PASSCRED, 1)
@@ -664,6 +778,8 @@ def run_phase(args, doc, baseline, kernel, phase, scratch_root, output, storage,
                 "--parent", encode(parent).decode(), "--phase", phase, "--deadline",
                 str(deadline),
                 "--fd", str(child.fileno())]
+        if probe_directory is not None:
+            argv.extend(("--probe-directory", str(probe_directory)))
         launcher = subprocess.Popen(argv, env=BOOT_ENV, cwd="/", stdin=subprocess.DEVNULL,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                     pass_fds=(child.fileno(), args.runner_fd))
@@ -681,7 +797,13 @@ def run_phase(args, doc, baseline, kernel, phase, scratch_root, output, storage,
                 if case and init_pid is not None:
                     if case == "Q8" and (scratch / "deleted-open").is_file():
                         deleted = storage.sample(init_pid=init_pid, scratch_mount=scratch_mount)
-                        observed_deleted_open |= deleted >= MIB
+                        if deleted:
+                            expected = decode(bounded_read(scratch / "deleted-open", 256)[0])
+                            require(expected.keys() == {"logical", "allocated"}
+                                    and expected["logical"] == MIB
+                                    and storage.last_deleted == {"inodes": 1, **expected},
+                                    "deleted scratch allocation was double counted or undercounted")
+                            observed_deleted_open = storage.last_deleted.copy()
                     if (scratch / "descendant-ready").is_file() and not descendants:
                         for member in process_members(init_pid, now + INTERVAL):
                             if member != init_pid:
@@ -789,6 +911,12 @@ def run_phase(args, doc, baseline, kernel, phase, scratch_root, output, storage,
                 publish(output / f"{case or phase}.failure.json", encode(failure.record))
                 raise failure
     if case:
+        if probe_directory is not None:
+            path = probe_directory / "sentinel"
+            raw, info = bounded_read(path, MIB)
+            require(raw == b"CityMind disposable sentinel" and baseline.identity(info) == probe_identity
+                    and set(item.name for item in probe_directory.iterdir()) == {"sentinel"},
+                    "disposable mount probe changed protected state")
         payload, info = bounded_read(control, MIB)
         require(payload == control_bytes and baseline.identity(info) == control_identity,
                 "synthetic protected sentinel changed")
@@ -808,6 +936,7 @@ def run_phase(args, doc, baseline, kernel, phase, scratch_root, output, storage,
         report = {"case": case, "launcher_exit": launcher_status, "worker": terminal,
                 "network": network_artifact,
                 "cause": caused_death, "descendants_observed": len(descendants), "boundary": ready,
+                "deleted_open_sample": observed_deleted_open,
                 "start": start, "phase_deadline": phase_deadline, "finish": time.monotonic(),
                 "storage": storage.results()}
         if case == "Q4-collection":
@@ -925,7 +1054,7 @@ def guardian(args, doc, baseline):
     observer = select.poll()
     observer.register(args.fd, select.POLLIN | select.POLLHUP | select.POLLERR)
     require(not observer.poll(0), "Owner observer lost before state allocation")
-    transient = Path(tempfile.mkdtemp(prefix="citymind-p04-c2.", dir="/tmp"))
+    transient = private_scratch_root("citymind-p04-c2.")
     owned = transient.stat()
     storage = Storage(transient, args.output)
     storage.sample()
@@ -1042,11 +1171,7 @@ def observe(args, doc):
     start = getattr(args, "started", time.monotonic())
     deadline = start + 600
     args.output = Path(doc["output"])
-    require(args.output.is_absolute() and args.output.parent.resolve(strict=True) == args.output.parent
-            and not args.output.is_relative_to("/workspaces/citymind-reports"), "invalid report destination")
-    args.output.mkdir(mode=0o700)
-    require(not os.listxattr(args.output) and stat.S_IMODE(args.output.stat().st_mode) == 0o700,
-            "report destination inherited unexpected permissions")
+    create_private_output(args.output)
     listening, heartbeat = os.pipe2(os.O_CLOEXEC)
     args.fd = listening
     args.deadline = deadline
@@ -1129,7 +1254,7 @@ def qualification_death(args, doc, baseline, kernel, state, output, case, end):
         return wait_control(guardian_pid, end)
 
     observation = output / case
-    observation.mkdir(mode=0o700)
+    create_private_output(observation)
     try:
         if observer_is_victim:
             victim = fork_control(observed_dispatch, (read_end, write_end, probe.fileno(), args.runner_fd))
@@ -1256,28 +1381,38 @@ def qualify(args, doc, baseline):
     prior = baseline.checked_module(baseline.PREPARATION, baseline.PREPARATION_SHA, "prior_integrity")
     prior.executable_snapshot()
     require(time.monotonic() < args.deadline - 3, "qualification pre-dispatch deadline exceeded")
-    output.mkdir(mode=0o700)
-    require(not os.listxattr(output) and stat.S_IMODE(output.stat().st_mode) == 0o700,
-            "unsafe qualification output")
-    state = Path(tempfile.mkdtemp(prefix="citymind-p04-c2-qualification.", dir="/tmp"))
+    create_private_output(output)
+    state = private_scratch_root("citymind-p04-c2-qualification.")
     owned = state.stat()
     kernel.prctl(36, 1)  # Reap a launcher orphaned by intentional guardian death.
     args.fd, writer = os.pipe2(os.O_CLOEXEC)
     cases = []
+    def record(case, phase_args=args):
+        cases.append(run_phase(phase_args, doc, baseline, kernel, "execution", state, output,
+                               Storage(state, output), None, case=case))
+
+    def pair(first, second, seconds):
+        end = min(args.deadline, time.monotonic() + seconds)
+        first_args = argparse.Namespace(**vars(args))
+        first_args.deadline = min(end, time.monotonic() + seconds / 2)
+        record(first, first_args)
+        second_args = argparse.Namespace(**vars(args))
+        second_args.deadline = end
+        record(second, second_args)
+
     try:
-        for case in ("Q1", "Q2-pass", "Q2-fail", "Q3", "Q4", "Q5", "Q6-init", "Q6-launcher"):
-            if case in {"Q3", "Q4"}:
-                cases.append(qualification_deadline(args, doc, baseline, kernel, state, output, case))
-            else:
-                cases.append(run_phase(args, doc, baseline, kernel, "execution", state, output,
-                                       Storage(state, output), None, case=case))
+        record("Q1")
+        pair("Q2-pass", "Q2-fail", 12)
+        for case in ("Q3", "Q4"):
+            cases.append(qualification_deadline(args, doc, baseline, kernel, state, output, case))
+        record("Q5")
+        pair("Q6-init", "Q6-launcher", 16)
         death_deadline = min(args.deadline - 1, time.monotonic() + 18)
         for index, case in enumerate(QUALIFICATION_DEATHS):
-            end = time.monotonic() + (death_deadline - time.monotonic()) / (4 - index)
+            end = death_deadline - 4 * (len(QUALIFICATION_DEATHS) - index - 1)
             cases.append(qualification_death(args, doc, baseline, kernel, state, output, case, end))
-        for case in ("Q8", "Q9"):
-            cases.append(run_phase(args, doc, baseline, kernel, "execution", state, output,
-                                   Storage(state, output), None, case=case))
+        record("Q8")
+        record("Q9")
         # The independent Owner observer still binds this output and the
         # actual outer wait before authorizing a collector or fixture run.
         secure_cleanup(state, (owned.st_dev, owned.st_ino))
@@ -1308,6 +1443,7 @@ def main():
     child.add_argument("--deadline", required=True, type=float)
     for name in ("root", "scratch", "control"):
         child.add_argument(f"--{name}", type=Path, required=True)
+    child.add_argument("--probe-directory", type=Path)
     child.add_argument("--parent", required=True)
     child.add_argument("--phase", choices=PHASE_SECONDS, required=True)
     args = parser.parse_args()

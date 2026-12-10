@@ -37,6 +37,9 @@ class Workload:
 
     def pytest_plugin_registered(self, plugin, plugin_name, manager):
         self.registrations.append(self.plugin_origin(plugin_name, plugin))
+        if self.snapshot is not None:
+            self.problems.append(["late_registration", plugin_name])
+            raise pytest.UsageError("plugin registered after collection identity was pinned")
 
     def plugin_origin(self, name, plugin):
         if plugin is self.config.pluginmanager and name == str(id(plugin)):
