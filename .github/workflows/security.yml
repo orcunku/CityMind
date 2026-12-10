@@ -65,7 +65,7 @@ jobs:
           name: citymind-gitleaks-report
           path: reports/ci/security/gitleaks.json
           retention-days: 7
-          if-no-files-found: warn
+          if-no-files-found: error
 
   static-analysis:
     name: Bandit Static Security Gate
@@ -93,7 +93,7 @@ jobs:
           name: citymind-bandit-report
           path: reports/ci/security/bandit.json
           retention-days: 7
-          if-no-files-found: warn
+          if-no-files-found: error
 
   dependency-audit:
     name: Dependency Security Gate
@@ -106,10 +106,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Authenticate locked runtime and security tool profiles
+      - name: Authenticate locked dependency profiles
         run: bash scripts/ci_verified_profiles.sh "$RUNNER_TEMP/citymind-locks"
 
-      - name: Audit verified runtime distributions
+      - name: Audit all verified dependency profiles
         run: |
           bash scripts/ci_locked_security.sh "$RUNNER_TEMP/citymind-locks/profiles" \
             "$GITHUB_WORKSPACE/reports/ci/security" dependencies
@@ -119,6 +119,8 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: citymind-dependency-audit-report
-          path: reports/ci/security/*-pip-audit.json
+          path: |
+            reports/ci/security/*-pip-audit.json
+            reports/ci/security/*-pip-audit.exit
           retention-days: 7
-          if-no-files-found: warn
+          if-no-files-found: error
