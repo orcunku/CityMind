@@ -2,6 +2,8 @@
 """Verify approved wheel selection and produce a lock-bound CycloneDX SBOM."""
 
 import argparse
+import base64
+import csv
 from email.parser import BytesParser
 import hashlib
 from importlib.metadata import distributions
@@ -18,6 +20,7 @@ VERSION = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9.!+_-]*")
 WHEEL = re.compile(r"[A-Za-z0-9_.+!-]+\.whl")
 REQUIREMENT = re.compile(r"([A-Za-z0-9_.-]+)==([^ ]+)((?: +--hash=sha256:[0-9a-f]{64})+)")
 FORBIDDEN = {"google-genai", "google-generativeai", "google-ai-generativelanguage", "google-auth"}
+PROFILE_NAMES = {"runtime-api", "runtime-dashboard", "test", "tooling", "eval-deepeval", "eval-ragas"}
 RUNTIME_TEST_TOOLS = {"pytest", "pluggy", "pip-tools", "bandit", "pip-audit", "syft"}
 
 
@@ -47,9 +50,8 @@ def unique(rows):
 def pins(path, sha, lock):
     require(DIGEST.fullmatch(sha) and checksum(path) == sha, "wheel manifest SHA-256 mismatch")
     manifest = json.loads(path.read_bytes(), object_pairs_hook=unique)
-    require(manifest["schema"] == 1 and manifest["profile"] in {
-        "runtime-api", "runtime-dashboard", "test", "tooling", "eval-deepeval", "eval-ragas",
-    }, "unsupported manifest profile or schema")
+    require(manifest["schema"] == 1 and manifest["profile"] in PROFILE_NAMES,
+            "unsupported manifest profile or schema")
     require(checksum(lock) == manifest["lock_sha256"], "lock SHA-256 mismatch")
     packages = manifest["packages"]
     require(isinstance(packages, dict) and packages, "empty package inventory")
@@ -60,6 +62,8 @@ def pins(path, sha, lock):
     require(not FORBIDDEN.intersection(packages), "forbidden Gemini distributions in locked profile")
     if manifest["profile"].startswith("runtime-"):
         require(not RUNTIME_TEST_TOOLS.intersection(packages), "test or tooling distribution in runtime closure")
+    if manifest["profile"] == "runtime-api":
+        require("streamlit" not in packages, "dashboard tooling in the API runtime closure")
     return manifest
 
 
@@ -124,6 +128,78 @@ def verify_install(paths, packages):
             f"version_drift={sorted(name for name in observed.keys() & expected.keys() if observed[name] != expected[name])}")
 
 
+def install_records(install_root, site):
+    """Check all hash-bearing RECORD entries within a single offline install."""
+    install_root = install_root.resolve(strict=True)
+    site = site.resolve(strict=True)
+    require(site.is_relative_to(install_root), "site-packages is outside its installation root")
+    records = {}
+    seen = set()
+    for metadata in sorted(site.glob("*.dist-info")):
+        require(metadata.is_dir() and not metadata.is_symlink(), "invalid distribution metadata directory")
+        record = metadata / "RECORD"
+        require(record.is_file() and not record.is_symlink(), f"missing RECORD: {metadata.name}")
+        rows = []
+        own_record = False
+        with record.open(encoding="utf-8", newline="") as stream:
+            for row in csv.reader(stream):
+                require(len(row) == 3, f"invalid RECORD row: {metadata.name}")
+                name, digest, size = row
+                require(name and not Path(name).is_absolute() and "\\" not in name,
+                        f"invalid RECORD member: {metadata.name}")
+                entry = site / name
+                target = entry.resolve(strict=True)
+                require(target.is_relative_to(install_root) and target not in seen and not entry.is_symlink(),
+                        f"escaped, repeated or symlinked RECORD member: {name}")
+                seen.add(target)
+                if target == record:
+                    require(not (digest or size), "RECORD must not hash itself")
+                    own_record = True
+                else:
+                    require(entry.is_file() and size.isascii() and size.isdecimal()
+                            and int(size) == entry.stat().st_size and digest.startswith("sha256="),
+                            f"unexpected unhashed or incorrectly sized RECORD member: {name}")
+                    observed = base64.urlsafe_b64encode(bytes.fromhex(checksum(entry))).decode().rstrip("=")
+                    require(observed == digest.removeprefix("sha256="), f"installed file digest differs: {name}")
+                rows.append(row)
+        require(own_record, f"RECORD self entry missing: {metadata.name}")
+        records[metadata.name] = sorted(rows)
+    require(records, "installation has no RECORD files")
+    for entry in site.rglob("*"):
+        require(not entry.is_symlink() and (entry.is_dir() or entry in seen),
+                f"unrecorded installed path: {entry.relative_to(site)}")
+    return records
+
+
+def verify_reproducibility(installations, packages):
+    one, two = installations
+    require(Path(one[0]).resolve(strict=True) != Path(two[0]).resolve(strict=True),
+            "reproducibility requires two distinct installations")
+    records = []
+    for root, site in installations:
+        root, site = Path(root), Path(site)
+        verify_install([site], packages)
+        snapshot = install_records(root, site)
+        require(len(snapshot) == len(packages), "RECORD count differs from the wheel profile")
+        records.append(snapshot)
+    require(records[0] == records[1], "repeated installations have different RECORD sets")
+    return hashlib.sha256(json.dumps(records[0], sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def verify_profiles(manifests):
+    by_name = {}
+    for manifest in manifests:
+        name = manifest["profile"]
+        require(name not in by_name, f"duplicate alignment profile: {name}")
+        by_name[name] = manifest["packages"]
+    require(by_name.keys() == {"runtime-api", "runtime-dashboard", "test"},
+            "expected API, dashboard and test profiles")
+    for profile in ("runtime-api", "runtime-dashboard"):
+        for package, record in by_name[profile].items():
+            require(by_name["test"].get(package) == record,
+                    f"{profile} wheel differs from the test union: {package}")
+
+
 def sbom(manifest, pin, image=None):
     properties = [
         {"name": "citymind:lock:sha256", "value": manifest["lock_sha256"]},
@@ -156,6 +232,10 @@ def main():
     parser.add_argument("--wheelhouse", required=True, type=Path)
     parser.add_argument("--installed", action="append", type=Path, default=[])
     parser.add_argument("--image-digest")
+    parser.add_argument("--repeated-install", action="append", nargs=2, metavar=("ROOT", "SITE"),
+                        help="independent install root and site-packages (provide exactly twice)")
+    parser.add_argument("--aligned-profile", action="append", nargs=3, metavar=("LOCK", "MANIFEST", "PIN"),
+                        help="additional reviewed lock and manifest pin for three-profile alignment")
     parser.add_argument("--sbom", required=True, type=Path)
     args = parser.parse_args()
     try:
@@ -165,7 +245,20 @@ def main():
         verify_wheels(args.wheelhouse, manifest["packages"])
         if args.installed:
             verify_install(args.installed, manifest["packages"])
+        if args.aligned_profile:
+            siblings = []
+            for lock, wheel_manifest, pin in args.aligned_profile:
+                sibling = pins(Path(wheel_manifest), pin, Path(lock))
+                verify_lock(Path(lock), sibling["packages"])
+                siblings.append(sibling)
+            verify_profiles([manifest, *siblings])
         document = sbom(manifest, args.wheel_manifest_sha256, args.image_digest)
+        if args.repeated_install:
+            require(len(args.repeated_install) == 2, "provide two independent repeated installations")
+            record_hash = verify_reproducibility(args.repeated_install, manifest["packages"])
+            document["metadata"]["properties"].append({
+                "name": "citymind:installed-records:sha256", "value": record_hash,
+            })
         with args.sbom.open("x", encoding="utf-8") as stream:
             json.dump(document, stream, sort_keys=True, indent=2)
             stream.write("\n")

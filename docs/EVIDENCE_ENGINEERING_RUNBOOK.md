@@ -241,3 +241,36 @@ digest with `--image-digest`. This verifier inventories Python distributions
 and selected wheels. An image-wide operating-system SBOM and vulnerability
 scan remain separate acceptance artifacts. Inspect vulnerability reports and
 preserve RISK-001 during local and hosted validation.
+
+### Profile alignment and independent installs
+
+Compile the union of API, dashboard and test inputs first after approval of
+the exact compiler and base image. Constrain the two runtime profiles from
+the union so shared packages resolve to the same versions. Use the same
+verified selected wheel across all installations where a package is shared.
+The API input excludes Streamlit and includes the accepted HTTPX 0.29.0 and
+HTTPCore 1.0.9 pins. The dashboard input declares the same transport versions.
+Use the separate test input only for the test profile.
+
+Check the three profiles together by selecting the test lock and manifest in
+the standard verifier command and supplying the two runtime profiles with
+`--aligned-profile LOCK MANIFEST PIN`. Each manifest must be independently
+pinned and bind its target lock. The alignment check requires each runtime
+wheel to appear with the same filename, version and SHA-256 in the test
+union. Verify each runtime wheelhouse separately as well.
+
+Use two independently created, empty target environments and install the
+same verified profile with pip `--no-index --require-hashes --only-binary=:all:
+--no-compile`. Disable Python bytecode writes during verification. For
+portable comparisons of generated console scripts, create the two
+environments at the same in-container prefix in separate filesystem roots.
+Use `--repeated-install ROOT SITE` twice, passing each actual installation root
+and its site-packages separately. Verify installed distribution versions,
+hash-bearing RECORD members and target path boundaries. The verifier
+compares canonical sorted RECORD rows and includes their digest in the
+Python SBOM. The verifier's installation-root check requires distinct roots
+even if the environments used the same internal prefix.
+
+A local synthetic wheel control proved the verification path in two empty
+virtual environments. The test did not resolve CityMind profiles, prove
+Gemini absence in an official clean install, or qualify interpreter parity.
