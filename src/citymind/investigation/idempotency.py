@@ -26,19 +26,7 @@ from citymind.runtime.context import ensure_active, get_active_budget
 from citymind.runtime.sqlite import SQLiteCommitUncertain, write_transaction
 
 SCOPE = ("operator-shared", "POST /api/v1/investigations", "user_supplied")
-WHERE_KEY = "namespace=? AND operation=? AND origin=? AND key_digest=?"
-METADATA = """operation_id, fingerprint_version, fingerprint, state, generation, claim_token,
-lease_until_ms, destination, destination_store_id, plan_version, plan_digest, result_ref,
-response_version, response_digest, updated_at_ms"""
-PROOFS = {
-    "incident": ("investigation_incident_proofs_v1", "incidents", "incident_id", "id"),
-    "history": (
-        "investigation_history_proofs_v1",
-        "investigations",
-        "investigation_id",
-        "investigation_id",
-    ),
-}
+
 
 
 def _now():
@@ -47,7 +35,10 @@ def _now():
 
 def _read(connection, key):
     return connection.execute(
-        f"SELECT {METADATA} FROM investigation_operations_v1 WHERE {WHERE_KEY}",
+        """SELECT operation_id, fingerprint_version, fingerprint, state, generation, claim_token,
+                  lease_until_ms, destination, destination_store_id, plan_version, plan_digest,
+                  result_ref, response_version, response_digest, updated_at_ms
+           FROM investigation_operations_v1 WHERE namespace=? AND operation=? AND origin=? AND key_digest=?""",
         (*SCOPE, key),
     ).fetchone()
 
@@ -172,26 +163,25 @@ def bind_plan(stores, key, claim, plan):
         with canonical.connect(write=True) as connection, write_transaction(
             connection, immediate=True
         ):
+            claim_args = (_now(), claim["operation_id"], claim["generation"], claim["claim_token"])
             if target == "none":
-                replacement = """state='complete', destination='none', response_version=1,
-                                 response_digest=?, inline_response=?"""
-                values = (sha256(body).digest(), body)
-            else:
-                replacement = """state='bound', destination=?, destination_store_id=?,
-                                 plan_version=1, plan_digest=?, plan=?"""
-                values = (target, store_id, digest, payload)
-            result = connection.execute(
-                f"""UPDATE investigation_operations_v1 SET {replacement},
-                    claim_token=NULL, lease_until_ms=NULL, updated_at_ms=max(updated_at_ms, ?)
+                result = connection.execute(
+                    """UPDATE investigation_operations_v1
+                    SET state='complete', destination='none', response_version=1,
+                        response_digest=?, inline_response=?,
+                        claim_token=NULL, lease_until_ms=NULL, updated_at_ms=max(updated_at_ms, ?)
                     WHERE operation_id=? AND state='claimed' AND generation=? AND claim_token=?""",
-                (
-                    *values,
-                    _now(),
-                    claim["operation_id"],
-                    claim["generation"],
-                    claim["claim_token"],
-                ),
-            )
+                    (sha256(body).digest(), body, *claim_args),
+                )
+            else:
+                result = connection.execute(
+                    """UPDATE investigation_operations_v1
+                    SET state='bound', destination=?, destination_store_id=?,
+                        plan_version=1, plan_digest=?, plan=?,
+                        claim_token=NULL, lease_until_ms=NULL, updated_at_ms=max(updated_at_ms, ?)
+                    WHERE operation_id=? AND state='claimed' AND generation=? AND claim_token=?""",
+                    (target, store_id, digest, payload, *claim_args),
+                )
             won = result.rowcount == 1
     except SQLiteCommitUncertain:
         current = _load_after_uncertainty(lambda: _lookup(canonical, key))
@@ -220,10 +210,12 @@ def bind_plan(stores, key, claim, plan):
 def _bound_plan(store, key, operation):
     with store.connect() as connection:
         row = connection.execute(
-            f"""SELECT {METADATA}, CASE WHEN length(plan) BETWEEN 1 AND {MAX_PLAN_BYTES}
-                THEN plan END AS plan FROM investigation_operations_v1
-                WHERE {WHERE_KEY} AND state='bound'""",
-            (*SCOPE, key),
+            """SELECT operation_id, fingerprint_version, fingerprint, state, generation, claim_token,
+                  lease_until_ms, destination, destination_store_id, plan_version, plan_digest,
+                  result_ref, response_version, response_digest, updated_at_ms,
+                  CASE WHEN length(plan) BETWEEN 1 AND ? THEN plan END AS plan
+               FROM investigation_operations_v1 WHERE namespace=? AND operation=? AND origin=? AND key_digest=? AND state='bound'""",
+            (MAX_PLAN_BYTES, *SCOPE, key),
         ).fetchone()
         ensure_active()
     if row is None:
@@ -262,18 +254,33 @@ def _destination(stores, operation):
 
 
 def _proof(connection, operation):
-    proof_table, native_table, reference, pk = PROOFS[operation["destination"]]
-    row = connection.execute(
-        f"""SELECT p.generation,p.plan_digest,p.{reference},p.response_version,p.response_digest,
-            CASE WHEN length(p.response) BETWEEN 1 AND {MAX_RESPONSE_BYTES}
-                THEN p.response END AS response, n.{pk} AS native_ref FROM {proof_table} AS p
-            LEFT JOIN {native_table} AS n ON n.{pk}=p.{reference}
-            WHERE p.operation_id=?""",
-        (operation["operation_id"],),
-    ).fetchone()
+    args = (MAX_RESPONSE_BYTES, operation["operation_id"])
+    if operation["destination"] == "incident":
+        row = connection.execute(
+            """SELECT p.generation, p.plan_digest, p.incident_id AS result_ref,
+                      p.response_version, p.response_digest,
+                      CASE WHEN length(p.response) BETWEEN 1 AND ? THEN p.response END AS response,
+                      n.id AS native_ref
+               FROM investigation_incident_proofs_v1 AS p
+               LEFT JOIN incidents AS n ON n.id=p.incident_id WHERE p.operation_id=?""",
+            args,
+        ).fetchone()
+    elif operation["destination"] == "history":
+        row = connection.execute(
+            """SELECT p.generation, p.plan_digest, p.investigation_id AS result_ref,
+                      p.response_version, p.response_digest,
+                      CASE WHEN length(p.response) BETWEEN 1 AND ? THEN p.response END AS response,
+                      n.investigation_id AS native_ref
+               FROM investigation_history_proofs_v1 AS p
+               LEFT JOIN investigations AS n ON n.investigation_id=p.investigation_id
+               WHERE p.operation_id=?""",
+            args,
+        ).fetchone()
+    else:
+        raise StoreUnavailable("Unsupported proof destination")
     if row is None:
         return None
-    ref = row[reference]
+    ref = row["result_ref"]
     body = row["response"]
     if (
         body is None
@@ -359,7 +366,8 @@ def _read_proof(store, operation):
 
 def _write_destination(store, operation, plan):
     """T3: the native INSERT and proof share the same transaction."""
-    proof_table, _, reference, _ = PROOFS[store.role]
+    if store.role != operation["destination"] or store.role != plan.destination:
+        raise StoreUnavailable("Wrong destination role")
     with store.connect(write=True) as connection, write_transaction(
         connection, immediate=True
     ):
@@ -384,21 +392,26 @@ def _write_destination(store, operation, plan):
             insert_investigation(connection, history, encode_record(history))
         body = plan.reply_bytes(ref)
         digest = sha256(body).digest()
-        connection.execute(
-            f"""INSERT INTO {proof_table}
-                (operation_id, generation, plan_digest, {reference}, response_version,
-                 response_digest, response, committed_at_ms)
-                VALUES (?, ?, ?, ?, 1, ?, ?, ?)""",
-            (
-                operation["operation_id"],
-                operation["generation"],
-                operation["plan_digest"],
-                ref,
-                digest,
-                body,
-                _now(),
-            ),
+        args = (
+            operation["operation_id"], operation["generation"], operation["plan_digest"],
+            ref, digest, body, _now(),
         )
+        if store.role == "incident":
+            connection.execute(
+                """INSERT INTO investigation_incident_proofs_v1
+                   (operation_id, generation, plan_digest, incident_id, response_version,
+                    response_digest, response, committed_at_ms)
+                   VALUES (?, ?, ?, ?, 1, ?, ?, ?)""",
+                args,
+            )
+        else:
+            connection.execute(
+                """INSERT INTO investigation_history_proofs_v1
+                   (operation_id, generation, plan_digest, investigation_id, response_version,
+                    response_digest, response, committed_at_ms)
+                   VALUES (?, ?, ?, ?, 1, ?, ?, ?)""",
+                args,
+            )
     return (ref, body, digest), True
 
 
@@ -464,10 +477,10 @@ def replay_completed(stores, key, operation):
     if operation["destination"] == "none":
         with stores["incident"].connect() as connection:
             row = connection.execute(
-                f"""SELECT CASE WHEN length(inline_response) BETWEEN 1 AND {MAX_RESPONSE_BYTES}
-                THEN inline_response END AS inline_response
-                FROM investigation_operations_v1 WHERE {WHERE_KEY}""",
-                (*SCOPE, key),
+                """SELECT CASE WHEN length(inline_response) BETWEEN 1 AND ?
+                    THEN inline_response END AS inline_response
+                   FROM investigation_operations_v1 WHERE namespace=? AND operation=? AND origin=? AND key_digest=?""",
+                (MAX_RESPONSE_BYTES, *SCOPE, key),
             ).fetchone()
         if (
             row is None

@@ -129,74 +129,106 @@ BEGIN SELECT RAISE(ABORT, 'Invalid operation transition'); END
 """
 
 
-def _immutable(table, operations):
-    return tuple(
-        f"CREATE TRIGGER {table}_{action.lower()} BEFORE {action} ON {table} "
-        "BEGIN SELECT RAISE(ABORT, 'Immutable idempotency record'); END"
-        for action in operations
-    )
+SHARED_MANIFEST_GUARDS = (
+    """CREATE TRIGGER idempotency_store_v1_update
+    BEFORE UPDATE ON idempotency_store_v1
+    BEGIN SELECT RAISE(ABORT, 'Immutable idempotency record'); END""",
+    """CREATE TRIGGER idempotency_store_v1_delete
+    BEFORE DELETE ON idempotency_store_v1
+    BEGIN SELECT RAISE(ABORT, 'Immutable idempotency record'); END""",
+    """CREATE TRIGGER idempotency_store_v1_insert
+    BEFORE INSERT ON idempotency_store_v1
+    WHEN (0) OR EXISTS (SELECT 1 FROM idempotency_store_v1
+        WHERE singleton=NEW.singleton)
+    BEGIN SELECT RAISE(ABORT, 'Invalid idempotency insert'); END""",
+)
 
+INCIDENT_STORE_SCHEMA = (
+    INCIDENT_SCHEMA,
+    MANIFEST,
+    OPERATIONS,
+    OPERATION_GUARD,
+    """CREATE TRIGGER investigation_operations_v1_delete
+    BEFORE DELETE ON investigation_operations_v1
+    BEGIN SELECT RAISE(ABORT, 'Immutable idempotency record'); END""",
+    """CREATE TRIGGER investigation_operations_v1_insert
+    BEFORE INSERT ON investigation_operations_v1
+    WHEN (NEW.state <> 'claimed' OR NEW.generation <> 1) OR EXISTS (SELECT 1 FROM investigation_operations_v1
+        WHERE operation_id=NEW.operation_id
+            OR (namespace=NEW.namespace AND operation=NEW.operation AND origin=NEW.origin AND key_digest=NEW.key_digest))
+    BEGIN SELECT RAISE(ABORT, 'Invalid idempotency insert'); END""",
+    INCIDENT_PROOF,
+    *SHARED_MANIFEST_GUARDS,
+    """CREATE TRIGGER investigation_incident_proofs_v1_update
+    BEFORE UPDATE ON investigation_incident_proofs_v1
+    BEGIN SELECT RAISE(ABORT, 'Immutable idempotency record'); END""",
+    """CREATE TRIGGER investigation_incident_proofs_v1_delete
+    BEFORE DELETE ON investigation_incident_proofs_v1
+    BEGIN SELECT RAISE(ABORT, 'Immutable idempotency record'); END""",
+    """CREATE TRIGGER investigation_incident_proofs_v1_insert
+    BEFORE INSERT ON investigation_incident_proofs_v1
+    WHEN (0) OR EXISTS (SELECT 1 FROM investigation_incident_proofs_v1
+        WHERE operation_id=NEW.operation_id OR incident_id=NEW.incident_id)
+    BEGIN SELECT RAISE(ABORT, 'Invalid idempotency insert'); END""",
+    """CREATE TRIGGER investigation_incident_proofs_v1_native_update
+    BEFORE UPDATE ON incidents
+    WHEN EXISTS (SELECT 1 FROM investigation_incident_proofs_v1
+        WHERE incident_id=OLD.id OR incident_id=NEW.id)
+    BEGIN SELECT RAISE(ABORT, 'Immutable keyed result'); END""",
+    """CREATE TRIGGER investigation_incident_proofs_v1_native_delete
+    BEFORE DELETE ON incidents
+    WHEN EXISTS (SELECT 1 FROM investigation_incident_proofs_v1
+        WHERE incident_id=OLD.id)
+    BEGIN SELECT RAISE(ABORT, 'Immutable keyed result'); END""",
+    """CREATE TRIGGER investigation_incident_proofs_v1_native_insert
+    BEFORE INSERT ON incidents
+    WHEN EXISTS (SELECT 1 FROM investigation_incident_proofs_v1
+        WHERE incident_id=NEW.id)
+    BEGIN SELECT RAISE(ABORT, 'Immutable keyed result'); END""",
+)
 
-def _insert_guard(table, predicate, *, initial="0"):
-    return (
-        f"CREATE TRIGGER {table}_insert BEFORE INSERT ON {table} "
-        f"WHEN ({initial}) OR EXISTS (SELECT 1 FROM {table} WHERE {predicate}) "
-        "BEGIN SELECT RAISE(ABORT, 'Invalid idempotency insert'); END"
-    )
+HISTORY_STORE_SCHEMA = (
+    HISTORY_SCHEMA,
+    MANIFEST,
+    HISTORY_PROOF,
+    *SHARED_MANIFEST_GUARDS,
+    """CREATE TRIGGER investigation_history_proofs_v1_update
+    BEFORE UPDATE ON investigation_history_proofs_v1
+    BEGIN SELECT RAISE(ABORT, 'Immutable idempotency record'); END""",
+    """CREATE TRIGGER investigation_history_proofs_v1_delete
+    BEFORE DELETE ON investigation_history_proofs_v1
+    BEGIN SELECT RAISE(ABORT, 'Immutable idempotency record'); END""",
+    """CREATE TRIGGER investigation_history_proofs_v1_insert
+    BEFORE INSERT ON investigation_history_proofs_v1
+    WHEN (0) OR EXISTS (SELECT 1 FROM investigation_history_proofs_v1
+        WHERE operation_id=NEW.operation_id OR investigation_id=NEW.investigation_id)
+    BEGIN SELECT RAISE(ABORT, 'Invalid idempotency insert'); END""",
+    """CREATE TRIGGER investigation_history_proofs_v1_native_update
+    BEFORE UPDATE ON investigations
+    WHEN EXISTS (SELECT 1 FROM investigation_history_proofs_v1
+        WHERE investigation_id=OLD.investigation_id OR investigation_id=NEW.investigation_id
+            OR investigation_id=(SELECT investigation_id FROM investigations WHERE sequence=NEW.sequence))
+    BEGIN SELECT RAISE(ABORT, 'Immutable keyed result'); END""",
+    """CREATE TRIGGER investigation_history_proofs_v1_native_delete
+    BEFORE DELETE ON investigations
+    WHEN EXISTS (SELECT 1 FROM investigation_history_proofs_v1
+        WHERE investigation_id=OLD.investigation_id)
+    BEGIN SELECT RAISE(ABORT, 'Immutable keyed result'); END""",
+    """CREATE TRIGGER investigation_history_proofs_v1_native_insert
+    BEFORE INSERT ON investigations
+    WHEN EXISTS (SELECT 1 FROM investigation_history_proofs_v1
+        WHERE investigation_id=NEW.investigation_id
+            OR investigation_id=(SELECT investigation_id FROM investigations WHERE sequence=NEW.sequence))
+    BEGIN SELECT RAISE(ABORT, 'Immutable keyed result'); END""",
+)
 
 
 def _schema(role):
     if role == "incident":
-        incident = True
-        proof, native, ref, pk = "investigation_incident_proofs_v1", "incidents", "incident_id", "id"
-    elif role == "history":
-        incident = False
-        proof, native, ref, pk = ("investigation_history_proofs_v1", "investigations",
-                                  "investigation_id", "investigation_id")
-    else:
-        raise StoreUnavailable("Unsupported idempotency store role")
-    new_identity = f"{ref}=NEW.{pk}"
-    if not incident:
-        # A REPLACE can also evict a history row through its integer rowid.
-        new_identity += (
-            " OR investigation_id=(SELECT investigation_id FROM investigations "
-            "WHERE sequence=NEW.sequence)"
-        )
-    return (
-        INCIDENT_SCHEMA if incident else HISTORY_SCHEMA,
-        MANIFEST,
-        *(
-            (
-                OPERATIONS,
-                OPERATION_GUARD,
-                *_immutable("investigation_operations_v1", ("DELETE",)),
-                _insert_guard(
-                    "investigation_operations_v1",
-                    "operation_id=NEW.operation_id OR (namespace=NEW.namespace AND operation=NEW.operation "
-                    "AND origin=NEW.origin AND key_digest=NEW.key_digest)",
-                    initial="NEW.state <> 'claimed' OR NEW.generation <> 1",
-                ),
-            )
-            if incident
-            else ()
-        ),
-        INCIDENT_PROOF if incident else HISTORY_PROOF,
-        *_immutable("idempotency_store_v1", ("UPDATE", "DELETE")),
-        *_immutable(proof, ("UPDATE", "DELETE")),
-        _insert_guard("idempotency_store_v1", "singleton=NEW.singleton"),
-        _insert_guard(proof, f"operation_id=NEW.operation_id OR {ref}=NEW.{ref}"),
-        *(
-            f"CREATE TRIGGER {proof}_native_{action.lower()} BEFORE {action} ON {native} "
-            f"WHEN EXISTS (SELECT 1 FROM {proof} WHERE {ref}=OLD.{pk}"
-            + (f" OR {new_identity}" if action == "UPDATE" else "")
-            + ") "
-            "BEGIN SELECT RAISE(ABORT, 'Immutable keyed result'); END"
-            for action in ("UPDATE", "DELETE")
-        ),
-        f"CREATE TRIGGER {proof}_native_insert BEFORE INSERT ON {native} "
-        f"WHEN EXISTS (SELECT 1 FROM {proof} WHERE {new_identity}) "
-        "BEGIN SELECT RAISE(ABORT, 'Immutable keyed result'); END",
-    )
+        return INCIDENT_STORE_SCHEMA
+    if role == "history":
+        return HISTORY_STORE_SCHEMA
+    raise StoreUnavailable("Unsupported idempotency store role")
 
 
 def _tokens(sql):
@@ -211,12 +243,18 @@ def _validate_schema(connection, role):
         for sql in _schema(role)
     }
     # Reject unexpected triggers on these tables, including on the native writer.
-    tables = [name for name, tokens in expected.items() if tokens[1] == "TABLE"]
-    placeholders = ",".join("?" for _ in tables)
-    rows = connection.execute(
-        f"SELECT name, sql FROM sqlite_master WHERE tbl_name IN ({placeholders}) AND sql IS NOT NULL",
-        tables,
-    )
+    if role == "incident":
+        rows = connection.execute(
+            """SELECT name, sql FROM sqlite_master WHERE tbl_name IN
+            ('incidents', 'idempotency_store_v1', 'investigation_operations_v1',
+             'investigation_incident_proofs_v1') AND sql IS NOT NULL"""
+        )
+    else:
+        rows = connection.execute(
+            """SELECT name, sql FROM sqlite_master WHERE tbl_name IN
+            ('investigations', 'idempotency_store_v1', 'investigation_history_proofs_v1')
+            AND sql IS NOT NULL"""
+        )
     actual = {name: _tokens(sql.strip().removesuffix(";")) for name, sql in rows}
     if actual != expected:
         raise StoreUnavailable("Unsupported idempotency schema")

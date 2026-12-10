@@ -343,6 +343,12 @@ def test_schema_checks_and_immutable_sql(pair, fixed_clock):
         ):
             with pytest.raises(sqlite3.IntegrityError):
                 connection.execute(statement)
+        connection.row_factory = sqlite3.Row
+        assert ledger._proof(connection, {
+            "destination": "incident", "operation_id": "' OR 1=1 --",
+        }) is None
+        with pytest.raises(migration.StoreUnavailable, match="Unsupported proof destination"):
+            ledger._proof(connection, {"destination": "invalid-role", "operation_id": ""})
     assert _snapshot(pair) == ([("complete", "incident", 1)], (1, 1, 0, 0))
 
 

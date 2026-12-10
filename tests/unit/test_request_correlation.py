@@ -3,7 +3,7 @@
 import asyncio
 import builtins
 import json
-from threading import get_ident
+from threading import Event, get_ident
 from unittest.mock import Mock
 from uuid import UUID
 
@@ -21,6 +21,7 @@ from api_http_test_support import (
     fixed_measurement_clock,
     investigation_context,
 )
+from citymind.api import correlation
 from citymind.api.correlation import CorrelatedFastAPI, RequestCorrelationMiddleware
 from citymind.api.schemas import PM25Measurement
 from citymind.observability import tracing
@@ -114,7 +115,7 @@ def test_unhandled_error_is_correlated_and_secret_free(api_http_app, caplog):
         assert secret not in caplog.text
 
 
-def test_hostile_request_ids_are_ignored_and_outgoing_duplicates_replaced(caplog):
+def test_hostile_request_ids_are_ignored_and_outgoing_duplicates_replaced(caplog, monkeypatch):
     messages = []
     observed = []
 
@@ -139,6 +140,14 @@ def test_hostile_request_ids_are_ignored_and_outgoing_duplicates_replaced(caplog
     assert messages[1]["body"] == b"unchanged"
     assert request_events(caplog)[0]["request_id"] == observed[0]
     assert "forged-log" not in caplog.text
+
+    monkeypatch.setattr(correlation, "_completion_logging_failure", Event())
+    assert not correlation.completion_logging_failed()
+    monkeypatch.setattr(correlation._LOGGER, "log", Mock(side_effect=RuntimeError("log secret")))
+    asyncio.run(exercise())
+    assert messages[-1]["body"] == b"unchanged"
+    assert correlation.completion_logging_failed()
+    assert "log secret" not in caplog.text
 
 
 def test_concurrent_requests_and_cancelled_scope_cleanup(caplog):

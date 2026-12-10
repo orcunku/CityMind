@@ -210,6 +210,11 @@ def install_seccomp():
                      "pidfd_getfd", "ptrace", "process_vm_readv", "process_vm_writev", "bpf",
                      "keyctl", "add_key", "request_key", "mknod", "mknodat"):
             deny(name)
+        # Unix socketpairs still carry ordinary stream I/O, but a worker
+        # must not queue scratch descriptors beyond the observer's fd view.
+        # The trusted controller's descriptor handoff runs outside this filter.
+        for name in ("sendmsg", "sendmmsg"):
+            deny(name)
         deny("clone3", errno.ENOSYS)  # libc falls back to filterable clone.
         for flag in (0x80, 0x20000, 0x2000000, 0x4000000, 0x8000000, 0x10000000,
                      0x20000000, 0x40000000):

@@ -197,6 +197,42 @@ class ControlPaths(unittest.TestCase):
             self.assertEqual(deleted, {key})
             self.assertEqual(entries[key], (info.st_size, info.st_blocks * 512))
 
+    def test_worker_filter_refuses_descriptor_transfer(self):
+        probe = """
+from array import array
+import ctypes
+import errno
+import os
+import runpy
+import socket
+import sys
+import tempfile
+
+kernel = runpy.run_path(sys.argv[1])
+with tempfile.TemporaryFile(dir=sys.argv[2]) as scratch:
+    sender, receiver = socket.socketpair()
+    with sender, receiver:
+        kernel["prctl"](38, 1)
+        kernel["install_seccomp"]()
+        sender.sendall(b"ok")
+        assert receiver.recv(2) == b"ok"
+        try:
+            sender.sendmsg([b"x"], [(socket.SOL_SOCKET, socket.SCM_RIGHTS,
+                                     array("i", [scratch.fileno()]))])
+        except OSError as exc:
+            assert exc.errno == errno.EPERM
+        else:
+            raise AssertionError("worker queued a descriptor")
+        libc = ctypes.CDLL(None, use_errno=True)
+        assert libc.sendmmsg(-1, None, 1, 0) == -1
+        assert ctypes.get_errno() == errno.EPERM
+"""
+        result = subprocess.run(
+            [sys.executable, "-ISB", "-c", probe, str(HERE / "containment.py"), str(self.root)],
+            capture_output=True, text=True, timeout=5,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_sparse_hardlinks_are_counted_once_in_both_dimensions(self):
         state = self.root / "state"
         out = self.root / "output"

@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+from threading import Event
 from time import monotonic
 
 from fastapi import FastAPI
@@ -14,6 +15,12 @@ from citymind.observability.request import active_request_id
 _HEADER = b"x-request-id"
 _LOGGER = logging.getLogger("citymind.api.request")
 _LOGGER.setLevel(logging.INFO)
+_completion_logging_failure = Event()
+
+
+def completion_logging_failed() -> bool:
+    """Report a process-local completion log failure without using the failing sink."""
+    return _completion_logging_failure.is_set()
 
 
 class RequestCorrelationMiddleware:
@@ -91,8 +98,8 @@ def _log_completion(request_id, status, complete, failure, started):
         level = logging.ERROR if outcome in {"application_error", "server_error"} else logging.INFO
         _LOGGER.log(level, json.dumps(event, separators=(",", ":"), ensure_ascii=True))
     except Exception:
-        # A logging handler must not replace the response or operation error.
-        pass
+        # Do not retry handlers or publish potentially sensitive exception text.
+        _completion_logging_failure.set()
 
 
 class CorrelatedFastAPI(FastAPI):
