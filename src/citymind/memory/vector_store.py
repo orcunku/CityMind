@@ -8,7 +8,9 @@ Uses deterministic numeric features for the prototype.
 import math
 from pathlib import Path
 
-from citymind.memory.chroma_lifecycle import owned_collection, persistent_client
+from citymind.memory.chroma_lifecycle import (
+    explicit_embedding_configuration, owned_collection, persistent_client,
+)
 
 
 COLLECTION_NAME = "citymind_incidents"
@@ -61,13 +63,15 @@ def get_incident_collection(
 
 
 def _open_incident_collection(client):
-    return client.get_or_create_collection(
+    collection = client.get_or_create_collection(
         name=COLLECTION_NAME,
         metadata={
             "hnsw:space": "l2",
         },
         embedding_function=None,
     )
+    explicit_embedding_configuration(collection, "l2")
+    return collection
 
 
 def save_incident_vector(

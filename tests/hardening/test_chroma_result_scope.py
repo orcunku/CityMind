@@ -57,3 +57,33 @@ def test_mismatched_response_columns_fail_as_store_errors(monkeypatch, tmp_path,
         semantic_store.search_semantic_documents(
             "test", provider, tmp_path, document_ids=ids, skip_invalid=True,
         )
+
+
+@pytest.mark.parametrize("ids", [None, ["allowed", "incident"]])
+@pytest.mark.parametrize("where", [
+    {"source_type": "knowledge"},
+    {"source_type": {"$in": ["knowledge"]}},
+])
+def test_result_source_scope_is_checked_independently_of_ids(monkeypatch, tmp_path, ids, where):
+    (tmp_path / "chroma.sqlite3").touch()
+    metadata = [
+        {"source_type": kind, "source_id": "source", "source_reference": "fixture:1"}
+        for kind in ("knowledge", "incident")
+    ]
+    exact = {"ids": ["allowed", "incident"], "documents": ["a", "b"],
+             "metadatas": metadata, "embeddings": [[1.0], [1.0]]}
+    approximate = {key: [exact[key]] for key in ("ids", "documents", "metadatas")}
+    approximate["distances"] = [[0.0, 0.0]]
+    collection = SimpleNamespace(count=lambda: 2, get=lambda **kwargs: exact,
+                                 query=lambda **kwargs: approximate)
+    client = SimpleNamespace(get_collection=lambda **kwargs: collection)
+    monkeypatch.setattr(semantic_store, "persistent_client", lambda _: nullcontext(client))
+    monkeypatch.setattr(semantic_store, "validate_collection_compatibility", lambda *_: None)
+    provider = SimpleNamespace(dimension=1, embed_query=lambda _: [1.0])
+
+    with pytest.raises(semantic_store.SemanticStoreError, match="outside authorized source scope"):
+        semantic_store.search_semantic_documents("test", provider, tmp_path, where=where, document_ids=ids)
+    result = semantic_store.search_semantic_documents(
+        "test", provider, tmp_path, where=where, document_ids=ids, skip_invalid=True,
+    )
+    assert [row["vector_id"] for row in result] == ["allowed"]

@@ -6,12 +6,13 @@ documents from deterministic numeric incident vectors.
 """
 
 import math
-import warnings
 from pathlib import Path
 
 import chromadb
 
-from citymind.memory.chroma_lifecycle import owned_collection, persistent_client
+from citymind.memory.chroma_lifecycle import (
+    explicit_embedding_configuration, owned_collection, persistent_client,
+)
 
 from citymind.embeddings.provider import EmbeddingProvider
 
@@ -77,34 +78,10 @@ def validate_collection_compatibility(
                 f"Incompatible collection metadata: {key}"
             )
 
-    # ChromaDB 1.5.9 compatibility:
-    # Explicit embeddings may use a legacy configuration marker.
-    # Preserve strict validation and all unrelated warnings.
-    with warnings.catch_warnings():
-        warnings.filterwarnings(
-            "ignore",
-            message=r"^legacy embedding function config$",
-            category=DeprecationWarning,
-            module=r"^chromadb\.api\.models\.CollectionCommon$",
-        )
-
-        configuration = collection.configuration
-    hnsw = configuration.get("hnsw")
-
-    if not isinstance(hnsw, dict) or hnsw.get(
-        "space"
-    ) != DISTANCE_METRIC:
-        raise SemanticCompatibilityError(
-            "Incompatible collection distance metric"
-        )
-
-    if (
-        "embedding_function" not in configuration
-        or configuration["embedding_function"] is not None
-    ):
-        raise SemanticCompatibilityError(
-            "Unexpected automatic embedding function"
-        )
+    try:
+        explicit_embedding_configuration(collection, DISTANCE_METRIC)
+    except (AttributeError, TypeError, ValueError) as error:
+        raise SemanticCompatibilityError(str(error)) from None
 
 
 def get_semantic_collection(
@@ -326,6 +303,11 @@ def search_semantic_documents(
     documents = []
     allowed_ids = set(document_ids) if document_ids is not None else None
     seen_ids = set()
+    source_filter = where.get("source_type") if where is not None else None
+    if isinstance(source_filter, str):
+        allowed_sources = (source_filter,)
+    else:
+        allowed_sources = source_filter.get("$in") if isinstance(source_filter, dict) else None
     for vector_id, document, metadata, distance in zip(*columns, strict=True):
         result = {
             "vector_id": vector_id,
@@ -337,6 +319,8 @@ def search_semantic_documents(
             validate_retrieval_result(result)
             if allowed_ids is not None and vector_id not in allowed_ids:
                 raise SemanticStoreError("Retrieved document outside authorized ID scope")
+            if allowed_sources is not None and metadata["source_type"] not in allowed_sources:
+                raise SemanticStoreError("Retrieved document outside authorized source scope")
             if vector_id in seen_ids:
                 raise SemanticStoreError("Duplicate retrieved document ID")
         except SemanticStoreError:

@@ -24,7 +24,8 @@ def provider():
 def collection(provider):
     return SimpleNamespace(
         metadata=build_collection_metadata(provider),
-        configuration={
+        _model=SimpleNamespace(serialized_schema=None),
+        configuration_json={
             "hnsw": {"space": "cosine"},
             "embedding_function": None,
         },
@@ -61,7 +62,7 @@ def test_incompatible_metadata(
 def test_incompatible_distance_metric(
     collection, provider
 ):
-    collection.configuration["hnsw"]["space"] = "l2"
+    collection.configuration_json["hnsw"]["space"] = "l2"
 
     with pytest.raises(SemanticCompatibilityError):
         validate_collection_compatibility(
@@ -72,7 +73,7 @@ def test_incompatible_distance_metric(
 def test_automatic_embedding_rejected(
     collection, provider
 ):
-    collection.configuration[
+    collection.configuration_json[
         "embedding_function"
     ] = object()
 
@@ -85,7 +86,7 @@ def test_automatic_embedding_rejected(
 def test_missing_embedding_configuration(
     collection, provider
 ):
-    del collection.configuration["embedding_function"]
+    del collection.configuration_json["embedding_function"]
 
     with pytest.raises(SemanticCompatibilityError):
         validate_collection_compatibility(
@@ -99,7 +100,7 @@ def test_unrelated_warning_not_suppressed(provider):
         metadata = build_collection_metadata(provider)
 
         @property
-        def configuration(self):
+        def configuration_json(self):
             warnings.warn(
                 "unrelated compatibility warning",
                 DeprecationWarning,
