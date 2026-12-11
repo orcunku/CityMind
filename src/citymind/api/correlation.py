@@ -3,6 +3,8 @@
 import asyncio
 import json
 import logging
+import os
+import sys
 from threading import Event
 from time import monotonic
 
@@ -13,9 +15,28 @@ from citymind.observability.request import active_request_id
 
 
 _HEADER = b"x-request-id"
+_completion_logging_failure = Event()
+
+
+def _record_completion_failure():
+    _completion_logging_failure.set()
+    # Report through stderr independently of the completion stream. Never
+    # include the failed record or exception and never retry the lost event.
+    try:
+        os.write(2, b"citymind: HTTP completion log write failed\n")
+    except OSError:
+        return  # The process-local latch survives an unavailable diagnostic sink.
+
+
+class CompletionLogHandler(logging.StreamHandler):
+    def handleError(self, record):
+        _record_completion_failure()
+
+
 _LOGGER = logging.getLogger("citymind.api.request")
 _LOGGER.setLevel(logging.INFO)
-_completion_logging_failure = Event()
+_LOGGER.propagate = False
+_LOGGER.addHandler(CompletionLogHandler(sys.stdout))
 
 
 def completion_logging_failed() -> bool:
@@ -98,8 +119,7 @@ def _log_completion(request_id, status, complete, failure, started):
         level = logging.ERROR if outcome in {"application_error", "server_error"} else logging.INFO
         _LOGGER.log(level, json.dumps(event, separators=(",", ":"), ensure_ascii=True))
     except Exception:
-        # Do not retry handlers or publish potentially sensitive exception text.
-        _completion_logging_failure.set()
+        _record_completion_failure()
 
 
 class CorrelatedFastAPI(FastAPI):

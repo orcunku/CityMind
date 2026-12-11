@@ -32,6 +32,16 @@ from citymind.runtime.context import active_runtime, get_active_budget, operatio
 from citymind.runtime.errors import RuntimeDeadlineExceeded
 
 
+@pytest.fixture(autouse=True)
+def capture_completion_records(caplog):
+    logger = correlation._LOGGER
+    logger.addHandler(caplog.handler)
+    try:
+        yield
+    finally:
+        logger.removeHandler(caplog.handler)
+
+
 def request_id(response):
     (identifier,) = response.headers.get_list("x-request-id")
     parsed = UUID(identifier)
@@ -148,6 +158,37 @@ def test_hostile_request_ids_are_ignored_and_outgoing_duplicates_replaced(caplog
     assert messages[-1]["body"] == b"unchanged"
     assert correlation.completion_logging_failed()
     assert "log secret" not in caplog.text
+
+
+def test_owned_completion_handler_reports_internal_stream_failure(monkeypatch, capfd):
+    class BrokenStream:
+        def write(self, text):
+            raise OSError("private sink error")
+
+    handler = correlation.CompletionLogHandler(BrokenStream())
+    monkeypatch.setattr(correlation._LOGGER, "handlers", [handler])
+    monkeypatch.setattr(correlation, "_completion_logging_failure", Event())
+    app = CorrelatedFastAPI()
+
+    @app.get("/")
+    async def route():
+        assert active_request_id.get() is not None
+        return {"ok": True}
+
+    async def exercise():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test",
+        ) as client:
+            response = await client.get("/")
+            assert response.status_code == 200 and response.json() == {"ok": True}
+            request_id(response)
+            assert active_request_id.get() is None
+
+    asyncio.run(exercise())
+    assert correlation.completion_logging_failed()
+    captured = capfd.readouterr()
+    assert captured.err == "citymind: HTTP completion log write failed\n"
+    assert "private sink error" not in captured.out
 
 
 def test_concurrent_requests_and_cancelled_scope_cleanup(caplog):
