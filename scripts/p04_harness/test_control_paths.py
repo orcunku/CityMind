@@ -50,6 +50,13 @@ class ControlPaths(unittest.TestCase):
         with self.assertRaisesRegex(phase_failure, "OBSERVER_LOST"):
             active(0, 5, "execution", observer_ready=True)
 
+    def test_death_probe_refuses_evidence_collision_before_allocating_control_handles(self):
+        (self.root / "Q7-guardian").mkdir()
+        probe = RUNNER["qualification_death"]
+        with patch.object(os, "pipe2", side_effect=AssertionError("allocated a pipe")):
+            with self.assertRaises(FileExistsError):
+                probe(None, None, None, None, self.root, self.root, "Q7-guardian", 0)
+
     def test_deadline_probe_rejects_unverified_teardown(self):
         from argparse import Namespace
         from unittest.mock import patch
@@ -189,12 +196,21 @@ class ControlPaths(unittest.TestCase):
         deleted.clear()
         def add(observed):
             entries[(observed.st_dev, observed.st_ino)] = (observed.st_size, observed.st_blocks * 512)
+        with open("/proc/self/maps", encoding="utf-8", errors="surrogateescape") as mappings:
+            intervals = [interval for interval, inode in RUNNER["deleted_mapping_keys"](
+                mappings, info.st_dev, deadline,
+            ) if inode == info.st_ino]
+        self.assertTrue(intervals, "the live mapping must remain in the process map")
         try:
-            account(os.getpid(), info.st_dev, deadline, entries, deleted, add)
-        except RuntimeError as error:
-            self.assertIn("mapped-only deleted scratch allocation is unobservable", str(error))
+            for interval in intervals:
+                os.stat(f"/proc/self/map_files/{interval}")
+        except PermissionError:
+            with self.assertRaisesRegex(RuntimeError, "mapped-only deleted scratch allocation is unobservable"):
+                account(os.getpid(), info.st_dev, deadline, entries, deleted, add)
             self.assertEqual(entries, {})
+            self.assertEqual(deleted, set())
         else:
+            account(os.getpid(), info.st_dev, deadline, entries, deleted, add)
             self.assertEqual(deleted, {key})
             self.assertEqual(entries[key], (info.st_size, info.st_blocks * 512))
 

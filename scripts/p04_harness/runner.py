@@ -1335,6 +1335,8 @@ QUALIFICATION_DEATHS = ("Q7-guard-before", "Q7-guardian", "Q7-observer-before", 
 
 
 def qualification_death(args, doc, baseline, kernel, state, output, case, end):
+    observation = output / case
+    create_private_output(observation)
     read_end, write_end = os.pipe2(os.O_CLOEXEC)
     control, probe = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
     victim = None
@@ -1355,8 +1357,6 @@ def qualification_death(args, doc, baseline, kernel, state, output, case, end):
         probe.close()
         return wait_control(guardian_pid, end)
 
-    observation = output / case
-    create_private_output(observation)
     try:
         if observer_is_victim:
             victim = fork_control(observed_dispatch, (read_end, write_end, probe.fileno(), args.runner_fd))
