@@ -283,3 +283,21 @@ records [PYSEC-2026-311](https://osv.dev/vulnerability/PYSEC-2026-311),
 
 The 04A audit has no standalone definition for NF-16. Retain the gap as an
 audit-reference discrepancy pending confirmation by the Lead Architect.
+
+### Resume 09 final source pass
+
+The restart audit and the continuity audit assign different numbers to
+related findings. The topic and audit name identify each disposition below.
+
+| Scope | Current status | Remaining evidence |
+|---|---|---|
+| Restart F-01–02 and continuity F-01, Debian context and epoch | IMPLEMENTED_RUNTIME_VERIFICATION_PENDING | Offline tests check context membership and all 16 package identities and Debian version ordering. Obtain the actual archive bytes and verify both BuildKit builds. |
+| Both audits F-03–04, build acceptance | IMPLEMENTED_RUNTIME_VERIFICATION_PENDING | Explicit acceptance mode binds a Git snapshot, approved base ancestry, loaded image identity, exact closure and the live package inventory. Hosted CI labels its baseline build and scan. |
+| Restart F-05–11 and continuity F-05–07, archive and installer controls | IMPLEMENTED_RUNTIME_VERIFICATION_PENDING | Recheck named-context resolution with an egress-disabled builder, staged archive ownership and APT/dpkg behavior on the genuine base. |
+| Continuity F-08–12, exact accounting | OPEN_TECHNICAL_DEFECT | The mapped-only host contract checks the result dictated by capability. Exact accounting under asynchronous file and process activity still needs a reviewed design and equivalent workload. Existing refusal remains active. |
+| Continuity F-13, F-16, embedded Chroma application controls | IMPLEMENTED_RUNTIME_VERIFICATION_PENDING | Host tests exercise raw configuration and schema rejection and recheck CityMind's source-type scope. Verify locked execution and persistence ownership during deployment. |
+| Continuity F-14–15 and NF-15, dependency and lineage | BLOCKED_EXTERNAL_DEPENDENCY | All eight advisories require authenticated fixes. Verify meteorjson source lineage and wheel attestations, and reconcile LangSmith and LangGraph SDK metadata before adoption. |
+| Continuity F-17–18, current security scans and qualification | BLOCKED_OWNER_AUTHORIZATION | The expanded host Bandit scan requires triage. Run locked static, secret, dependency and image gates and obtain independently observed Q4/Q7 timing evidence before qualification. |
+| Restart F-13 and continuity F-19, report directory permissions | BLOCKED_OWNER_AUTHORIZATION | Review ownership, ACLs and durability without rewriting historical receipts. |
+| Restart F-14 and continuity F-20, frozen source identity | VERIFIED | Exact HEAD, tree, index SHA-256 and canonical tracked-filesystem SHA-256 match. Use the complete tree ID `10038f1324e8a2e839c67b9517315868ca3c9fbc`. |
+| Continuity F-21–23, evidence residue, file modes and backup | IMPLEMENTED_RUNTIME_VERIFICATION_PENDING | Preserve old residue without promoting it into verified evidence. New recovery manifests include a Git mode inventory. Obtain a separately authorized durable copy when approved. |
