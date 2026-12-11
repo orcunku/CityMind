@@ -211,7 +211,8 @@ def install_seccomp():
                      "open_tree", "fsopen", "fsconfig", "fsmount", "fspick", "mount_setattr",
                      "open_by_handle_at", "io_uring_setup", "io_uring_enter", "io_uring_register",
                      "pidfd_getfd", "ptrace", "process_vm_readv", "process_vm_writev", "bpf",
-                     "keyctl", "add_key", "request_key", "mknod", "mknodat"):
+                     "keyctl", "add_key", "request_key", "mknod", "mknodat",
+                     "userfaultfd", "perf_event_open"):
             deny(name)
         # Unix socketpairs still carry ordinary stream I/O, but a worker
         # must not queue scratch descriptors beyond the observer's fd view.
@@ -222,10 +223,15 @@ def install_seccomp():
         for flag in (0x80, 0x20000, 0x2000000, 0x4000000, 0x8000000, 0x10000000,
                      0x20000000, 0x40000000):
             deny("clone", argument=Argument(0, 7, flag, flag))  # SCMP_CMP_MASKED_EQ
-        # Unix socketpairs stay internal. Disallow opening pathname sockets
-        # from a read-only bind, which otherwise could reach a host service.
-        for family in (1, 16, 17, 40):  # AF_UNIX, AF_NETLINK, AF_PACKET, AF_VSOCK
-            deny("socket", argument=Argument(0, 7, 0xffffffff, family))  # SCMP_CMP_MASKED_EQ
+        # CLONE_THREAD requires shared descriptor tables for bounded observation.
+        deny("clone", argument=Argument(0, 7, 0x10400, 0x10000))
+        # Nonzero modes can allocate blocks beyond the logical file size.
+        deny("fallocate", argument=Argument(1, 1, 0, 0))  # SCMP_CMP_NE
+        # The supported workload opens only IPv4/IPv6 sockets. Ordinary I/O
+        # on internal Unix socketpairs remains available.
+        deny("socket", argument=Argument(0, 6, 10, 0))  # SCMP_CMP_GT
+        for family in (0, 1, 3, 4, 5, 6, 7, 8, 9):
+            deny("socket", argument=Argument(0, 7, 0xffffffff, family))
         require(lib.seccomp_load(ctx) == 0, "cannot install worker seccomp")
     finally:
         lib.seccomp_release(ctx)

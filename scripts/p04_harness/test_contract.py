@@ -51,7 +51,7 @@ class Contract(unittest.TestCase):
         library.seccomp_load.return_value = 0
         with patch("ctypes.CDLL", return_value=library):
             kernel["install_seccomp"]()
-        self.assertEqual(socket_rules, [(0, 7, 0xffffffff, family) for family in (1, 16, 17, 40)])
+        self.assertEqual(socket_rules, [(0, 6, 10, 0)] + [(0, 7, 0xffffffff, family) for family in (0, 1, 3, 4, 5, 6, 7, 8, 9)])
 
     def test_terminal_ledger_rejects_bad_outcomes(self):
         approved = {"inventory": ["tests/evidence/test_evidence.py::test_case"], "configuration": {"root": "/test"}}

@@ -208,6 +208,7 @@ import runpy
 import socket
 import sys
 import tempfile
+import threading
 
 kernel = runpy.run_path(sys.argv[1])
 with tempfile.TemporaryFile(dir=sys.argv[2]) as scratch:
@@ -217,6 +218,21 @@ with tempfile.TemporaryFile(dir=sys.argv[2]) as scratch:
         kernel["install_seccomp"]()
         sender.sendall(b"ok")
         assert receiver.recv(2) == b"ok"
+        for family in (socket.AF_INET, socket.AF_INET6):
+            with socket.socket(family):
+                pass
+        try:
+            socket.socket(socket.AF_UNIX)
+        except PermissionError as exc:
+            assert exc.errno == errno.EPERM
+        else:
+            raise AssertionError("worker opened an unsupported socket")
+        ran = []
+        thread = threading.Thread(target=lambda: ran.append(True))
+        thread.start()
+        thread.join()
+        assert ran == [True]
+        os.posix_fallocate(scratch.fileno(), 0, 4096)
         try:
             sender.sendmsg([b"x"], [(socket.SOL_SOCKET, socket.SCM_RIGHTS,
                                      array("i", [scratch.fileno()]))])
@@ -225,6 +241,8 @@ with tempfile.TemporaryFile(dir=sys.argv[2]) as scratch:
         else:
             raise AssertionError("worker queued a descriptor")
         libc = ctypes.CDLL(None, use_errno=True)
+        assert libc.fallocate(-1, 1, 0, 4096) == -1
+        assert ctypes.get_errno() == errno.EPERM
         assert libc.sendmmsg(-1, None, 1, 0) == -1
         assert ctypes.get_errno() == errno.EPERM
 """
