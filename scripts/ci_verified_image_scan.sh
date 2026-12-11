@@ -3,7 +3,21 @@
 set -euo pipefail
 umask 077
 repository=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-build=$1
+if (( $# != 2 )) || [[ $1 != --baseline && $1 != --acceptance ]]; then
+    printf '%s\n' "Usage: $0 --baseline|--acceptance BUILD_EVIDENCE" >&2
+    exit 2
+fi
+mode=${1#--}
+build=$2
+test "$(cat "$build/build-mode.txt")" = "$mode"
+test "$(cat "$build/build-and-smoke-passed.txt")" = "$mode"
+if [[ $mode == acceptance ]]; then
+    for service in api dashboard; do
+        test -s "$build/$service-ancestry.json"
+        python3 -ISB "$repository/scripts/verify_runtime_build.py" inventory "$build" \
+            "$build/$service-closure.json" "$build/$service-dpkg.tsv"
+    done
+fi
 scratch=$(mktemp -d)
 mkdir "$scratch/tools" "$scratch/cache" "$scratch/images"
 bash "$repository/scripts/acquire_trivy.sh" "$scratch"

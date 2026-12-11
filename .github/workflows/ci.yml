@@ -68,7 +68,7 @@ jobs:
           if-no-files-found: error
 
   containers:
-    name: Container Build and Smoke
+    name: Baseline Container Build and Smoke
     runs-on: ubuntu-latest
     timeout-minutes: 25
 
@@ -88,7 +88,7 @@ jobs:
           read -r api_pin _ < <(sha256sum requirements/locks/linux-amd64-cp312/runtime-api.wheels.json)
           read -r dashboard_pin _ < <(sha256sum requirements/locks/linux-amd64-cp312/runtime-dashboard.wheels.json)
           export CITYMIND_BUILD_EVIDENCE_PARENT="$RUNNER_TEMP"
-          bash scripts/build_verified_images.sh "$RUNNER_TEMP/citymind-base" \
+          bash scripts/build_verified_images.sh --baseline "$RUNNER_TEMP/citymind-base" \
             1475c4f5b6bcb7d35e57661d6f5d7429ec4041275633c15f2b49350ac898276d 3.12.16 \
             "$profiles/runtime-api" "$api_pin" "$profiles/runtime-dashboard" "$dashboard_pin"
 
@@ -96,13 +96,13 @@ jobs:
         run: |
           reports=("$RUNNER_TEMP"/citymind-verified-images.*)
           test "${#reports[@]}" -eq 1
-          bash scripts/ci_verified_image_scan.sh "${reports[0]}"
+          bash scripts/ci_verified_image_scan.sh --baseline "${reports[0]}"
 
       - name: Upload verified build record
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: citymind-build-record
+          name: citymind-baseline-build-record
           path: ${{ runner.temp }}/citymind-verified-images.*
           retention-days: 7
           if-no-files-found: error

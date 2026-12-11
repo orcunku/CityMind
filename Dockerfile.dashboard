@@ -1,18 +1,18 @@
 ARG CITYMIND_BASE
-ARG CITYMIND_DEBIAN_STAGE=base-original
 
 FROM scratch AS debian-policy
 COPY requirements/locks/bookworm-runtime-amd64/deb-closure.sha256 requirements/locks/bookworm-runtime-amd64/fixed-targets.tsv /policy/
 COPY scripts/install_runtime_debian.py /install_runtime_debian.py
 
-FROM ${CITYMIND_BASE} AS base-original
-
-FROM base-original AS base-with-debian
+FROM ${CITYMIND_BASE} AS base
+ARG CITYMIND_BUILD_MODE=acceptance
 RUN --network=none --mount=type=bind,from=debian-policy,target=/verification \
     --mount=type=bind,from=citymind-debian-archives,target=/archives \
-    python -ISB /verification/install_runtime_debian.py /verification/policy /archives --install
-
-FROM ${CITYMIND_DEBIAN_STAGE} AS base
+    case "$CITYMIND_BUILD_MODE" in \
+      acceptance) /usr/local/bin/python -ISB /verification/install_runtime_debian.py /verification/policy /archives --install ;; \
+      baseline) test -z "$(ls -A /archives)" ;; \
+      *) exit 2 ;; \
+    esac
 
 FROM base AS builder
 

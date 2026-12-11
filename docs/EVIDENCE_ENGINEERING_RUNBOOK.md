@@ -285,22 +285,36 @@ before building. Restrict the staged directories to the approved caller
 during verification and build.
 
 ```bash
-bash scripts/build_verified_images.sh "$base_layout" "$base_manifest_sha256" \
-  "$python_version" "$api_profile" "$api_wheel_manifest_sha256" \
-  "$dashboard_profile" "$dashboard_wheel_manifest_sha256"
+CITYMIND_ACCEPTANCE_REVISION="$approved_commit" \
+  bash scripts/build_verified_images.sh --acceptance "$base_layout" "$base_manifest_sha256" \
+    "$python_version" "$api_profile" "$api_wheel_manifest_sha256" \
+    "$dashboard_profile" "$dashboard_wheel_manifest_sha256" "$debian_archives"
 ```
 
-The build uses two local BuildKit contexts and installs each complete
-hash-checked profile in a dedicated stage with networking disabled. Both
-images use the same staged base. The installer verifies the Python version,
-distribution inventory and dependency consistency. Build metadata and local
-image config IDs go to a new directory under `CITYMIND_BUILD_EVIDENCE_PARENT`
-or `/tmp`. Capture the enclosing command, streams and exit in the evidence
-ledger. Smoke checks the built image IDs against the running containers.
-Capture final OCI manifests, image-wide SBOMs and scans separately. Compose
-uses local images and disables pulls. Provide the verified image tags via
-`CITYMIND_API_IMAGE` and `CITYMIND_DASHBOARD_IMAGE`. Hosted qualification needs
-the same approved profile artifacts and the independent release.
+Use a clean checkout at the exact approved commit. The builder uses a Git
+archive of that commit, authenticates the local base manifest, config and
+compressed and uncompressed layers, and supplies explicit local BuildKit
+contexts for the base, wheels and archives. For acceptance, first authenticate
+the signed Debian repository indexes and recover all 16 pinned archives. Pass
+an absolute canonical archive directory owned by the build caller without
+group or other write access. The host verifier stages private copies and the
+build repeats the hash and package verification before local installation.
+
+The evidence directory under `CITYMIND_BUILD_EVIDENCE_PARENT` or `/tmp`
+records the mode, commit, tree, source snapshot digest, authenticated base,
+image identities, BuildKit metadata, filesystem ancestry, and smoke results.
+Acceptance additionally compares the live all-status dpkg inventory from
+each image ID against the closure receipt and the pinned target versions.
+Capture the enclosing command, streams and exit in the evidence ledger.
+When authorized, run
+`bash scripts/ci_verified_image_scan.sh --acceptance "$build_evidence"`
+to capture final OCI identity, image-wide SBOMs and strict vulnerability
+scan results. The separate dependency audit uses the exact locked profiles.
+
+CI uses `--baseline` without Debian archives for diagnostic builds from the
+historical base. Its tags, evidence mode, artifact and scan invocation are
+labeled baseline. Acceptance requires the closure, exact revision and
+successful image checks plus separate runtime and security gates.
 
 ### Reproducing the Package 04 lock and image candidate
 
