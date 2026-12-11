@@ -372,3 +372,15 @@ The 51 fixed-version advisory rows in the retained closure are historical
 inputs. Rebuild both images, independently scan the resulting immutable
 identities, and verify authenticated smoke, OS and Python SBOMs and build
 provenance before claiming final image closure.
+
+
+To select the pinned runtime Debian closure, append the absolute authenticated
+archive directory as the eighth argument to the verified build command. It
+must contain exactly the 16 archives listed in the committed closure policy.
+The build script verifies their bytes and package metadata before calling Docker.
+Each selected build applies the closure on the approved base with networking
+disabled and compares the resulting installed inventory against the base inventory
+with only the 16 pinned upgrades. The seven-argument invocation preserves the
+existing baseline build for development and CI. Final runtime closure evidence
+requires the explicit eight-argument mode, followed by approved builds, smoke
+tests and strict scans. Signed archive acquisition remains a separate input gate.

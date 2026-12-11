@@ -3,8 +3,8 @@
 set -euo pipefail
 umask 077
 
-if (( $# != 7 )); then
-    printf '%s\n' "Usage: $0 OCI_LAYOUT BASE_SHA256 PYTHON_VERSION API_PROFILE API_MANIFEST_SHA256 DASHBOARD_PROFILE DASHBOARD_MANIFEST_SHA256" >&2
+if (( $# != 7 && $# != 8 )); then
+    printf '%s\n' "Usage: $0 OCI_LAYOUT BASE_SHA256 PYTHON_VERSION API_PROFILE API_MANIFEST_SHA256 DASHBOARD_PROFILE DASHBOARD_MANIFEST_SHA256 [VERIFIED_DEBIAN_ARCHIVES]" >&2
     exit 2
 fi
 
@@ -43,9 +43,25 @@ for directory in "$api_profile" "$dashboard_profile"; do
     [[ -d "$directory/wheels" && ! -L "$directory/wheels" ]]
 done
 
+debian_args=()
+if (( $# == 8 )); then
+    debian_archives=$(realpath -e -- "$8")
+    if [[ $debian_archives == "$repository" || $debian_archives == "$repository/"* ]]; then
+        printf '%s\n' "Stage the Debian archive closure outside the build checkout" >&2
+        exit 2
+    fi
+    python3 -ISB "$repository/scripts/install_runtime_debian.py" \
+        "$repository/requirements/locks/bookworm-runtime-amd64" "$debian_archives"
+    debian_args=(--build-context "citymind-debian-archives=$debian_archives"
+                 --build-arg CITYMIND_DEBIAN_STAGE=base-with-debian)
+fi
+
 output=$(mktemp -d "${CITYMIND_BUILD_EVIDENCE_PARENT:-/tmp}/citymind-verified-images.XXXXXXXX")
 chmod 700 "$output"
 printf 'Build evidence %s\n' "$output"
+if (( ${#debian_args[@]} )); then
+    cp "$repository/requirements/locks/bookworm-runtime-amd64/"{deb-closure.sha256,fixed-targets.tsv} "$output/"
+fi
 for service in api dashboard; do
     if [[ $service == api ]]; then
         directory=$api_profile
@@ -74,7 +90,7 @@ for service in api dashboard; do
         --file "$repository/Dockerfile.$service" --tag "$image" \
         --build-context "citymind-base=oci-layout://$layout@sha256:$base_pin" \
         --build-context "citymind-wheels=$directory" \
-        --build-arg CITYMIND_BASE=citymind-base \
+        --build-arg CITYMIND_BASE=citymind-base "${debian_args[@]}" \
         --build-arg "CITYMIND_PYTHON_VERSION=$python_version" \
         --build-arg "CITYMIND_WHEEL_MANIFEST_SHA256=$pin" \
         --metadata-file "$output/$service-build.json" "$repository"
