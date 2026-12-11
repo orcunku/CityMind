@@ -67,10 +67,11 @@ bind. Historical audit and evidence files are outside write probes.
 The sampled high-water accounting reports independent logical and allocated
 values, deduplicated by device and inode. A deleted mapping is accounted
 through an already observed inode or a readable matching map_files record.
-An unobservable mapped-only scratch allocation fails closed. Descriptors
-held solely in a Unix socket queue remain a qualification blocker in the
-current environment. These observations cannot establish a hard aggregate
-quota, and no residual-risk exception applies.
+An unobservable mapped-only scratch allocation fails closed. The worker filter denies the existing Unix descriptor-transfer entry points.
+Sampled observations cannot establish a hard aggregate quota or continuous
+lifetime observation. An unavailable mapping view or unsupported scratch
+device fails closed. Kernel qualification and exact mapped-only attribution
+remain open, and no residual-risk exception applies.
 
 The candidate schedules paired Q2 and Q6 windows within their original caps,
 shares Q7's 18-second envelope, and uses the authoritative 20-second Q9 cap.
@@ -124,3 +125,31 @@ It covers normal package loads from the trusted reviewed code and authenticated
 roots. This is a conservative static inventory and does not discover arbitrary
 runtime dlopen calls or establish actual namespace loader behavior. Outer
 bootstrap identity and later runtime review remain independent prerequisites.
+
+## Resume 09 successor execution binding
+
+The authenticated execution inventory binds the Owner-approved successor path
+`/home/codespace/citymind-p04-successor`, its clean commit and tree, tracked
+file count, complete SHA-256 source manifest, the bootstrap path and digest,
+and the exact worker source mounts. The separate historical checkout snapshot
+continues to identify `/workspaces/CityMind`. The latter contributes the
+existing read-only workload interpreter and exact audit file to the namespace.
+Only the successor's `src`, `tests` and `scripts` directories are mounted from
+source. Git metadata, checkpoint files and historical report directories are
+outside the worker mount set. The reviewed interpreter base, system tree and
+loader cache are still available read-only. Independent pinning and actual
+workload equivalence remain required.
+
+A bounded per-phase tmpfs could enforce an aggregate file-data allocation
+limit alongside existing exact sampling. Its filesystem statistics cannot
+recover the logical EOF, allocated blocks or ownership of an individual
+unlinked inode retained only by a mapping. Concurrent samples of visible
+paths and filesystem counters lack a shared observation point for subtraction.
+The host-backed observer continues to reject unavailable per-inode metadata.
+Preserve the exact Q8 controlled measurements. Do not treat aggregate blocks,
+hidden-inode bounds or mapped virtual lengths as per-inode evidence.
+
+The implementation applies internal 12-second caps to Q1 and Q8. The
+authoritative 15- and 16-second limits and single 150-second envelope are
+unchanged. Check the tighter Q4 and Q7 scheduling windows with a separately
+authorized non-qualifying measurement before the independent release.

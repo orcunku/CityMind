@@ -409,6 +409,14 @@ def account_deleted_mappings(pid, device, deadline, entries, deleted, add, *, pr
             deleted.add(key)
 
 
+def require_mapping_device(device, mounts):
+    major_minor = f"{os.major(device)}:{os.minor(device)}"
+    types = {after.split()[0] for line in mounts
+             for before, sep, after in (line.partition(" - "),)
+             if sep and before.split()[2] == major_minor}
+    require(types and "overlay" not in types, "unsupported scratch mapping device")
+
+
 class Storage:
     def __init__(self, state, output):
         self.state = state
@@ -417,6 +425,7 @@ class Storage:
         self.peak = [0, 0]
         self.minimum_free = None
         self.max_gap = 0
+        self.mapping_device_verified = False
         self.last = None
         self.last_deleted = {"inodes": 0, "logical": 0, "allocated": 0}
 
@@ -471,6 +480,10 @@ class Storage:
         deleted = set()
         if init_pid is not None:
             require(pid_namespace is not None, "missing authenticated PID namespace")
+            if not self.mapping_device_verified:
+                with Path("/proc/self/mountinfo").open() as mounts:
+                    require_mapping_device(self.device, mounts)
+                self.mapping_device_verified = True
             process_count = 0
             read_flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
             for pid in process_members(init_pid, pid_namespace, now + INTERVAL):
@@ -829,6 +842,7 @@ def run_phase(args, doc, baseline, kernel, phase, scratch_root, output, storage,
     stdout = bytearray()
     stderr = bytearray()
     ready = terminal = init_pid = init_fd = scratch_mount = pid_namespace = None
+    pid_namespace_fd = None
     network = None
     caused_death = None
     permitted = False
@@ -921,6 +935,10 @@ def run_phase(args, doc, baseline, kernel, phase, scratch_root, output, storage,
                             ready = value
                             scratch_mount = value["scratch_mount"]
                             pid_namespace = value["namespaces"]["pid"]
+                            # Keep the authenticated namespace identity live until teardown.
+                            pid_namespace_fd = os.open(f"/proc/{pid}/ns/pid", os.O_RDONLY | os.O_CLOEXEC)
+                            require(os.readlink(f"/proc/self/fd/{pid_namespace_fd}") == pid_namespace
+                                    and not pidfd_dead(init_fd), "namespace identity changed before pinning")
                             init_pid = pid
                             storage.sample(init_pid=init_pid, pid_namespace=pid_namespace, scratch_mount=scratch_mount)
                             require(time.monotonic() < deadline and not pidfd_dead(init_fd),
@@ -965,6 +983,8 @@ def run_phase(args, doc, baseline, kernel, phase, scratch_root, output, storage,
             finally:
                 if init_fd is not None:
                     os.close(init_fd)
+                if pid_namespace_fd is not None:
+                    os.close(pid_namespace_fd)
                 for fd in descendants.values():
                     os.close(fd)
                 launcher.stdout.close()

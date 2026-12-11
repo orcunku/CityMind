@@ -265,3 +265,21 @@ records [PYSEC-2026-311](https://osv.dev/vulnerability/PYSEC-2026-311),
 - The image scans also reported Debian Bookworm OS findings on both approved
   base derivatives. The dependency and image gates remain active. Track and
   independently verify any base-derived patch set before production approval.
+
+### Resume 09 local implementation and remaining acceptance evidence
+
+| Finding | Disposition |
+|---|---|
+| NF-01, NF-05, NF-08, NF-10 | Sample PID namespace members and task descriptor tables, reject incomplete leader/mapping views, validate marker leaves without following links, and verify hard and soft worker limits. Host contracts supplement runtime qualification. |
+| NF-02, NF-03, NF-04 | Limit worker allocation modes, socket families and kernel interfaces. Refuse overlay scratch mappings. Recheck supported AMD64/libseccomp behavior and the 96 ordered fixtures in the gated environment. |
+| NF-06, NF-07 | Retain deadlines. Check non-qualifying timing before release, including four Q7 windows. |
+| NF-09, NF-11 | Mount scoped successor directories and the exact frozen audit path. Dependency and system mounts remain read-only. Short-lived allocations and non-file resource use remain outside sampled storage coverage. |
+| NF-12 | Observe failures in the owned completion stream handler and logging call. Emit a fixed stderr diagnostic and latch a process-local signal. Response and request context remain independent of completion logging. A lost event is never recreated. |
+| NF-13, NF-14 | Remove default registry wheel installation and enforce the approved OCI base in the verified build entry point. The signed Debian package inputs, rebuilt images and strict scans are outstanding. |
+| NF-15 | Public publisher and dependency evidence supports the intentional meteorjson transition. Locked artifact validation and the eight ChromaDB/orjson acceptance blockers remain in force. |
+| NF-17 | Containers disable dotenv. Local startup continues to support dotenv for existing workflows, with process environment taking precedence. |
+| I1SR-04, I1SR-08, I1SR-17 | Deterministic host contracts cover task-only descriptor observation, dead leader refusal, overlay refusal, unavailable mapped-only metadata and inode deduplication. Exact mapped-only attribution, complete runtime and independent review remain open. |
+| Other I1SR findings | Carry forward each Resume 08 disposition and its required runtime or independent evidence. The accepted I1SR-15 instrumentation scope remains in effect. |
+
+The 04A audit has no standalone definition for NF-16. Retain the gap as an
+audit-reference discrepancy pending confirmation by the Lead Architect.

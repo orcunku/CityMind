@@ -198,6 +198,32 @@ class ControlPaths(unittest.TestCase):
             self.assertEqual(deleted, {key})
             self.assertEqual(entries[key], (info.st_size, info.st_blocks * 512))
 
+    def test_unobservable_mapping_refuses_accounting(self):
+        import time
+
+        dev = self.root.stat().st_dev
+        major, minor = os.major(dev), os.minor(dev)
+        (self.root / "maps").write_text(
+            f"1000-2000 rw-s 00000000 {major:x}:{minor:x} 7 /tmp/held (deleted)\n"
+        )
+        fd = os.open(self.root, os.O_DIRECTORY)
+        self.addCleanup(os.close, fd)
+        entries, deleted = {}, set()
+        with patch.object(os, "stat", side_effect=PermissionError("unavailable")):
+            with self.assertRaisesRegex(RuntimeError, "mapped-only deleted scratch allocation is unobservable"):
+                RUNNER["account_deleted_mappings"](1, dev, time.monotonic() + 2, entries, deleted,
+                                                    self.fail, process_fd=fd)
+        self.assertEqual(entries, {})
+        self.assertEqual(deleted, set())
+
+    def test_overlay_scratch_mapping_identity_is_refused(self):
+        guard = RUNNER["require_mapping_device"]
+        dev = os.makedev(8, 1)
+        guard(dev, ["1 0 8:1 / /tmp rw - ext4 /dev/example rw"])
+        for mounts in ([], ["1 0 8:1 / /tmp rw - overlay overlay rw"]):
+            with self.assertRaisesRegex(RuntimeError, "unsupported scratch mapping device"):
+                guard(dev, mounts)
+
     def test_worker_filter_refuses_descriptor_transfer(self):
         probe = """
 from array import array

@@ -383,7 +383,7 @@ def inventory(deadline, harness):
     cached = cache_paths(cache_data)
     cache_members = {item for members in cached.values() for item in members}
     executables = {path: path.resolve(strict=True) for path in PROGRAMS}
-    direct = [LOADER_CACHE, Path("/etc/ld.so.conf"), PREPARATION, NETWORK,
+    direct = [LOADER_CACHE, Path("/etc/ld.so.conf"), PREPARATION, NETWORK, AUDIT,
               FROZEN_REPO / ".git/config", FROZEN_REPO / ".git/info/exclude",
               SUCCESSOR / ".git/config", SUCCESSOR / ".git/info/exclude", harness / "launch_verified.py"]
     allowed = (*roots, Path("/usr/lib"), *executables.values(), *direct)
