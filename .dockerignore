@@ -21,8 +21,19 @@ src/citymind/**
 .streamlit/*
 !.streamlit/config.toml
 
-# Only the two dependency verification inputs are needed in the build.
+# Include only the two Debian policy files beneath these directories.
+!requirements/
+requirements/*
+!requirements/locks/
+requirements/locks/*
+!requirements/locks/bookworm-runtime-amd64/
+requirements/locks/bookworm-runtime-amd64/*
+!requirements/locks/bookworm-runtime-amd64/deb-closure.sha256
+!requirements/locks/bookworm-runtime-amd64/fixed-targets.tsv
+
+# Include only the build verification scripts.
 !scripts/
 scripts/*
 !scripts/verify_supply_chain.py
 !scripts/install_verified_profile.sh
+!scripts/install_runtime_debian.py

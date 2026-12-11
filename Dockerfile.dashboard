@@ -2,7 +2,7 @@ ARG CITYMIND_BASE
 ARG CITYMIND_DEBIAN_STAGE=base-original
 
 FROM scratch AS debian-policy
-COPY requirements/locks/bookworm-runtime-amd64/ /policy/
+COPY requirements/locks/bookworm-runtime-amd64/deb-closure.sha256 requirements/locks/bookworm-runtime-amd64/fixed-targets.tsv /policy/
 COPY scripts/install_runtime_debian.py /install_runtime_debian.py
 
 FROM ${CITYMIND_BASE} AS base-original

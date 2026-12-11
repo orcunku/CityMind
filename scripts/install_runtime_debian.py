@@ -10,7 +10,7 @@ import subprocess
 
 POLICY = {
     "deb-closure.sha256": "b3b113dca50dd908bdab7ab27042c98cb8493847147dcd5ade8022ca238f048c",
-    "fixed-targets.tsv": "3e5ef5c19cdfe154068eff342a9356ed595680f46984164765dca12827f528d9",
+    "fixed-targets.tsv": "f30a8f6f030cdbb904757d0c27752c76e1e4305b37532e804d32b4d6847dc269",
 }
 ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C", "DEBIAN_FRONTEND": "noninteractive"}
 
