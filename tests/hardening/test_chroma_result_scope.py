@@ -11,9 +11,9 @@ from citymind.memory import semantic_store
 @pytest.mark.parametrize(
     ("ids", "returned_id", "message"),
     [
-        (["allowed"], "outside", "outside authorized ID scope"),
+        (["allowed", "other"], "outside", "outside authorized ID scope"),
         (None, "allowed", "Duplicate retrieved document ID"),
-        (["allowed"], "x" * 257, "Invalid retrieved document ID"),
+        (["allowed", "other"], "x" * 257, "Invalid retrieved document ID"),
     ],
 )
 def test_result_scope_and_identity_contract(monkeypatch, tmp_path, ids, returned_id, message):
@@ -38,3 +38,22 @@ def test_result_scope_and_identity_contract(monkeypatch, tmp_path, ids, returned
         "test", provider, tmp_path, document_ids=ids, skip_invalid=True,
     )
     assert [row["vector_id"] for row in result] == ["allowed"]
+
+
+@pytest.mark.parametrize("ids", [None, ["allowed"]])
+def test_mismatched_response_columns_fail_as_store_errors(monkeypatch, tmp_path, ids):
+    (tmp_path / "chroma.sqlite3").touch()
+    exact = {"ids": ["allowed"], "documents": [], "metadatas": [{}], "embeddings": [[1.0]]}
+    approximate = {key: [exact[key]] for key in ("ids", "documents", "metadatas")}
+    approximate["distances"] = [[0.0]]
+    collection = SimpleNamespace(count=lambda: 1, get=lambda **kwargs: exact,
+                                 query=lambda **kwargs: approximate)
+    client = SimpleNamespace(get_collection=lambda **kwargs: collection)
+    monkeypatch.setattr(semantic_store, "persistent_client", lambda _: nullcontext(client))
+    monkeypatch.setattr(semantic_store, "validate_collection_compatibility", lambda *_: None)
+    provider = SimpleNamespace(dimension=1, embed_query=lambda _: [1.0])
+
+    with pytest.raises(semantic_store.SemanticStoreError, match="Invalid semantic response shape"):
+        semantic_store.search_semantic_documents(
+            "test", provider, tmp_path, document_ids=ids, skip_invalid=True,
+        )

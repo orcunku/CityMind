@@ -301,6 +301,7 @@ def search_semantic_documents(
                     _cosine_distance(embedding, stored) for stored in results["embeddings"]
                 ] if results["ids"] else []
                 columns = (results["ids"], results["documents"], results["metadatas"], distances)
+                maximum_rows = len(document_ids)
             else:
                 results = collection.query(
                     ids=document_ids,
@@ -310,6 +311,11 @@ def search_semantic_documents(
                     include=["documents", "metadatas", "distances"],
                 )
                 columns = tuple(results[key][0] for key in ("ids", "documents", "metadatas", "distances"))
+                maximum_rows = min(limit, count)
+
+            row_count = len(columns[0])
+            if row_count > maximum_rows or any(len(column) != row_count for column in columns[1:]):
+                raise SemanticStoreError("Invalid semantic response shape")
     except SemanticStoreError:
         raise
     except Exception:
