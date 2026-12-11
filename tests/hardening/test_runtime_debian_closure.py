@@ -77,3 +77,38 @@ def test_closure_fails_closed(closure, monkeypatch, change, error):
                         lambda *args, **kwargs: "Package: synthetic-0\nVersion: 3\nArchitecture: amd64\n")
     with pytest.raises(ValueError, match=error):
         verify(policy, archives)
+
+
+def test_installer_rejects_unexpected_base_without_running_apt(monkeypatch):
+    install = CHECK["install"]
+    monkeypatch.setattr(install.__globals__["os"], "geteuid", lambda: 0)
+    monkeypatch.setitem(install.__globals__, "installed_inventory",
+                        lambda: {("fixture", "amd64"): "unexpected"})
+    monkeypatch.setattr(install.__globals__["subprocess"], "run",
+                        lambda *args, **kwargs: pytest.fail("APT must not run after base drift"))
+    with pytest.raises(ValueError, match="base version mismatch"):
+        install({("fixture", "amd64"): ("1", "2")}, [Path("/fixture.deb")])
+
+
+@pytest.mark.parametrize("unrelated_drift", [False, True])
+def test_installer_checks_result_and_uses_local_no_download_mode(monkeypatch, unrelated_drift):
+    install = CHECK["install"]
+    monkeypatch.setattr(install.__globals__["os"], "geteuid", lambda: 0)
+    snapshots = iter((
+        {("fixture", "amd64"): "1", ("other", "all"): "1"},
+        {("fixture", "amd64"): "2", ("other", "all"): "2" if unrelated_drift else "1"},
+    ))
+    monkeypatch.setitem(install.__globals__, "installed_inventory", lambda: next(snapshots))
+    calls = []
+    monkeypatch.setattr(install.__globals__["subprocess"], "run",
+                        lambda argv, **kwargs: calls.append((argv, kwargs)))
+    targets = {("fixture", "amd64"): ("1", "2")}
+    if unrelated_drift:
+        with pytest.raises(ValueError, match="Installed Debian inventory differs"):
+            install(targets, [Path("/fixture.deb")])
+    else:
+        install(targets, [Path("/fixture.deb")])
+    (argv, options), = calls
+    assert "--no-download" in argv and "--no-remove" in argv
+    assert argv[-2:] == ["install", "/fixture.deb"]
+    assert options["check"]
