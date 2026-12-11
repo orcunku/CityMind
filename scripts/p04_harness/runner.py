@@ -351,9 +351,11 @@ def regular_marker(directory, name):
     fd = os.open(directory, flags)
     try:
         try:
-            return stat.S_ISREG(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode)
+            info = os.stat(name, dir_fd=fd, follow_symlinks=False)
         except FileNotFoundError:
             return False
+        require(stat.S_ISREG(info.st_mode), "invalid marker leaf")
+        return True
     finally:
         os.close(fd)
 
@@ -1002,8 +1004,12 @@ def run_phase(args, doc, baseline, kernel, phase, scratch_root, output, storage,
                                   "startup_permitted": permitted, "teardown": teardown,
                                   "cleanup": "retained", "publication": publication}
                 if case in {"Q3", "Q4"}:
-                    failure.record["collection_started"] = regular_marker(private_state, "collection-started")
-                    failure.record["execution_started"] = regular_marker(private_state, "execution-started")
+                    for phase_name in PHASE_SECONDS:
+                        try:
+                            observed = regular_marker(private_state, f"{phase_name}-started")
+                        except (OSError, RuntimeError):
+                            observed = None
+                        failure.record[f"{phase_name}_started"] = observed
                 publish(output / f"{case or phase}.failure.json", encode(failure.record))
                 raise failure
     if case:

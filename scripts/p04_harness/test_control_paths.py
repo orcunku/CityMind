@@ -320,7 +320,8 @@ with tempfile.TemporaryFile(dir=sys.argv[2]) as scratch:
         (self.root / "file").touch()
         (self.root / "alias").symlink_to(self.root / "file")
         self.assertTrue(marker(self.root, "file"))
-        self.assertFalse(marker(self.root, "alias"))
+        with self.assertRaisesRegex(RuntimeError, "invalid marker leaf"):
+            marker(self.root, "alias")
         self.assertFalse(marker(self.root, "missing"))
 
     def test_worker_limit_observation_requires_both_bounds_and_units(self):

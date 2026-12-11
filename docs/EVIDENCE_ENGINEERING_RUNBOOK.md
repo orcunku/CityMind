@@ -354,3 +354,21 @@ The published Debian archive can change after the compiler closure is
 frozen. Keep an authenticated copy of the exact `.deb` files for independent
 reproduction. If the hosted archive returns different artifacts, the pinned
 comparison must fail before building the test compiler image.
+
+
+### Signed Debian closure integration
+
+Before changing runtime layers, re-acquire the retained closure's exact 16
+archives against the matching signed Bookworm APT metadata. Verify the approved
+base digest, the signer and signed index chain, all archive digests against
+`deb-closure.sha256`, and the declared version and architecture for every
+archive. Stage the reviewed package set outside the checkout and prohibit extra
+archives. A future verified build step must consume only this local set with
+networking disabled, apply it to the common base of both runtime builds, and
+verify the complete resulting installed inventory. If installation needs
+additional archives, stop and authenticate a complete closure first.
+
+The 51 fixed-version advisory rows in the retained closure are historical
+inputs. Rebuild both images, independently scan the resulting immutable
+identities, and verify authenticated smoke, OS and Python SBOMs and build
+provenance before claiming final image closure.
