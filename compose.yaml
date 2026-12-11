@@ -3,11 +3,8 @@ name: citymind
 services:
 
   api:
-    build:
-      context: .
-      dockerfile: Dockerfile.api
-
     image: ${CITYMIND_API_IMAGE:-citymind-api:local}
+    pull_policy: never
 
     environment:
       CITYMIND_API_VIEWER_KEY: "${CITYMIND_API_VIEWER_KEY:?Viewer key required}"
@@ -45,11 +42,8 @@ services:
     restart: unless-stopped
 
   dashboard:
-    build:
-      context: .
-      dockerfile: Dockerfile.dashboard
-
     image: ${CITYMIND_DASHBOARD_IMAGE:-citymind-dashboard:local}
+    pull_policy: never
 
     environment:
       CITYMIND_DASHBOARD_API_URL: "http://api:8000"

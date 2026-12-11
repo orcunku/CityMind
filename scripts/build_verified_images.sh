@@ -11,6 +11,7 @@ fi
 repository=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 layout=$(realpath -e -- "$1")
 base_pin=$2
+approved_base=1475c4f5b6bcb7d35e57661d6f5d7429ec4041275633c15f2b49350ac898276d
 python_version=$3
 api_profile=$(realpath -e -- "$4")
 api_pin=$5
@@ -22,6 +23,10 @@ if [[ ! $base_pin =~ ^[0-9a-f]{64}$ || ! $python_version =~ ^3\.12\.[0-9]+$ ||
     exit 2
 fi
 
+if [[ $base_pin != "$approved_base" ]]; then
+    printf '%s\n' "Unexpected base image digest" >&2
+    exit 2
+fi
 test -f "$layout/oci-layout"
 test -f "$layout/index.json"
 printf '%s  %s\n' "$base_pin" "$layout/blobs/sha256/$base_pin" | sha256sum --check --strict
@@ -69,7 +74,7 @@ for service in api dashboard; do
         --file "$repository/Dockerfile.$service" --tag "$image" \
         --build-context "citymind-base=oci-layout://$layout@sha256:$base_pin" \
         --build-context "citymind-wheels=$directory" \
-        --build-arg CITYMIND_BASE=citymind-base --build-arg CITYMIND_DEPENDENCY_STAGE=verified-install \
+        --build-arg CITYMIND_BASE=citymind-base \
         --build-arg "CITYMIND_PYTHON_VERSION=$python_version" \
         --build-arg "CITYMIND_WHEEL_MANIFEST_SHA256=$pin" \
         --metadata-file "$output/$service-build.json" "$repository"

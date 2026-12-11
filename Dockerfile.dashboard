@@ -1,26 +1,7 @@
-ARG CITYMIND_BASE=python:3.12-slim
-ARG CITYMIND_DEPENDENCY_STAGE=registry-install
+ARG CITYMIND_BASE
 FROM ${CITYMIND_BASE} AS base
 
-FROM base AS registry-install
-
-ENV PIP_DISABLE_PIP_VERSION_CHECK=1 \
-    PIP_NO_CACHE_DIR=1
-
-WORKDIR /build
-
-RUN python -m venv /opt/venv
-
-ENV PATH="/opt/venv/bin:$PATH"
-
-COPY requirements-dashboard.txt .
-
-RUN pip install --no-cache-dir \
-    -r requirements-dashboard.txt \
-    && python -m pip check
-
-
-FROM base AS verified-install
+FROM base AS builder
 
 ARG CITYMIND_PYTHON_VERSION
 ARG CITYMIND_WHEEL_MANIFEST_SHA256
@@ -32,8 +13,6 @@ COPY scripts/verify_supply_chain.py scripts/install_verified_profile.sh /build/
 RUN --network=none --mount=type=bind,from=citymind-wheels,target=/verified \
     bash /build/install_verified_profile.sh runtime-dashboard "$CITYMIND_PYTHON_VERSION" \
         "$CITYMIND_WHEEL_MANIFEST_SHA256"
-
-FROM ${CITYMIND_DEPENDENCY_STAGE} AS builder
 
 FROM base AS runtime
 

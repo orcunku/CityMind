@@ -297,8 +297,9 @@ distribution inventory and dependency consistency. Build metadata and local
 image config IDs go to a new directory under `CITYMIND_BUILD_EVIDENCE_PARENT`
 or `/tmp`. Capture the enclosing command, streams and exit in the evidence
 ledger. Smoke checks the built image IDs against the running containers.
-Capture final OCI manifests, image-wide SBOMs and scans separately. The
-ordinary Compose CI jobs are development checks. Hosted qualification needs
+Capture final OCI manifests, image-wide SBOMs and scans separately. Compose
+uses local images and disables pulls. Provide the verified image tags via
+`CITYMIND_API_IMAGE` and `CITYMIND_DASHBOARD_IMAGE`. Hosted qualification needs
 the same approved profile artifacts and the independent release.
 
 ### Reproducing the Package 04 lock and image candidate
