@@ -47,7 +47,7 @@ EXPECTED_RESOURCES = {
 
 def azure_query(*args):
     result = subprocess.run(
-        ["az", *args, "--output", "json",
+        ["/usr/bin/az", *args, "--output", "json",
          "--only-show-errors"],
         capture_output=True,
         text=True,

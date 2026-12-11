@@ -8,10 +8,10 @@ output=$2
 check=$3
 image=python@sha256:1475c4f5b6bcb7d35e57661d6f5d7429ec4041275633c15f2b49350ac898276d
 case "$check" in
-    bandit) profiles_to_install=(tooling) ;;
+    bandit|bandit-expanded) profiles_to_install=(tooling) ;;
     dependencies) profiles_to_install=(tooling runtime-api runtime-dashboard test) ;;
     *)
-        printf '%s\n' "Expected bandit or dependencies" >&2
+        printf '%s\n' "Expected bandit, bandit-expanded or dependencies" >&2
         exit 2
         ;;
 esac
@@ -40,6 +40,13 @@ case "$check" in
     bandit)
         "${container[@]}" --network none --mount "type=bind,src=$repository/src,dst=/src,readonly" \
             "$image" /stage/tooling/bin/python -Bm bandit -r /src -f json -o /evidence/bandit.json
+        ;;
+    bandit-expanded)
+        "${container[@]}" --network none \
+            --mount "type=bind,src=$repository/src,dst=/src,readonly" \
+            --mount "type=bind,src=$repository/scripts,dst=/scripts,readonly" \
+            "$image" /stage/tooling/bin/python -Bm bandit -r /src /scripts \
+                -f json -o /evidence/bandit-expanded.json
         ;;
     dependencies)
         status=0

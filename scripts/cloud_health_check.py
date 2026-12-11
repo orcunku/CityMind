@@ -16,7 +16,7 @@ checks = []
 
 def azure_query(*args):
     result = subprocess.run(
-        ["az", *args, "--output", "json"],
+        ["/usr/bin/az", *args, "--output", "json"],
         capture_output=True,
         text=True,
         timeout=60,
