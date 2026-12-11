@@ -49,8 +49,14 @@ def pytest_runtestloop(session):
     return result
 
 
+class JUnitTreeBuilder(ET.TreeBuilder):
+    def doctype(self, name, public_id, system_id):
+        raise ET.ParseError("DOCTYPE is forbidden in offline regression evidence")
+
+
 def verify_junit(path):
-    suites = ET.parse(path).findall("./testsuite")
+    parser = ET.XMLParser(target=JUnitTreeBuilder())
+    suites = ET.parse(path, parser=parser).findall("./testsuite")
     tests = [case for suite in suites for case in suite.findall("./testcase")]
     if (len(tests) != EXPECTED_COUNT
             or any(case.find(name) is not None for case in tests for name in ("error", "failure", "skipped"))):

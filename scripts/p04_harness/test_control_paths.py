@@ -260,9 +260,6 @@ with tempfile.TemporaryFile(dir=sys.argv[2]) as scratch:
         kernel["install_seccomp"]()
         sender.sendall(b"ok")
         assert receiver.recv(2) == b"ok"
-        for family in (socket.AF_INET, socket.AF_INET6):
-            with socket.socket(family):
-                pass
         try:
             socket.socket(socket.AF_UNIX)
         except PermissionError as exc:
@@ -290,6 +287,33 @@ with tempfile.TemporaryFile(dir=sys.argv[2]) as scratch:
 """
         result = subprocess.run(
             [sys.executable, "-ISB", "-c", probe, str(HERE / "containment.py"), str(self.root)],
+            capture_output=True, text=True, timeout=5,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_worker_filter_preserves_internet_socket_creation(self):
+        probe = """
+import runpy
+import socket
+import sys
+
+kernel = runpy.run_path(sys.argv[1])
+
+def check(stage):
+    for family in (socket.AF_INET, socket.AF_INET6):
+        try:
+            with socket.socket(family):
+                pass
+        except OSError as exc:
+            raise RuntimeError(f"{stage}: {family.name} socket creation failed") from exc
+
+check("before worker filter")
+kernel["prctl"](38, 1)
+kernel["install_seccomp"]()
+check("after worker filter")
+"""
+        result = subprocess.run(
+            [sys.executable, "-ISB", "-c", probe, str(HERE / "containment.py")],
             capture_output=True, text=True, timeout=5,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
