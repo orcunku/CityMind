@@ -73,7 +73,7 @@ def stage_archive(directory_fd, name, target):
                 destination.write(block)
 
 
-def verify(policy, directory, staged):
+def load_policy(policy):
     documents = {}
     for name, pin in POLICY.items():
         data = (policy / name).read_bytes()
@@ -96,13 +96,19 @@ def verify(policy, directory, staged):
         require(filename not in expected_files, f"Duplicate Debian package target: {name}")
         expected_files[filename] = (name, arch)
         targets[name, arch] = before, after
+    require(len(manifest) == len(targets) == 16 and expected_files.keys() == manifest.keys(),
+            "Debian policy inventory differs from the pinned closure")
+    return manifest, targets, expected_files
 
+
+def verify(policy, directory, staged):
+    manifest, targets, expected_files = load_policy(policy)
     require(directory.is_absolute() and directory.resolve(strict=True) == directory,
             "Debian archive directory must be canonical")
     directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         private_entry(os.fstat(directory_fd), stat.S_ISDIR)
-        require(len(manifest) == len(targets) == 16 and set(os.listdir(directory_fd)) == manifest.keys(),
+        require(set(os.listdir(directory_fd)) == manifest.keys(),
                 "Debian archive inventory differs from the pinned closure")
         paths = []
         for name in sorted(manifest):

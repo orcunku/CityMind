@@ -1,4 +1,6 @@
 """Exercise build and regression evidence admission without network access."""
+import hashlib
+import io
 import json
 from pathlib import Path
 import runpy
@@ -72,3 +74,48 @@ def test_oci_export_validates_digest_even_with_optimization(tmp_path):
     )
     assert result.returncode == 1
     assert "ValueError: invalid OCI blob digest" in result.stderr
+
+
+@pytest.mark.parametrize(("fault", "error"), [
+    (None, None),
+    ("duplicate", "duplicate OCI blob member"),
+    ("metadata-size", "OCI metadata blob size mismatch"),
+    ("layer-size", "OCI layer type or size mismatch"),
+    ("large", "exceeds verification bound"),
+])
+def test_oci_export_binds_blob_identity_and_size(tmp_path, fault, error):
+    def descriptor(payload):
+        return {"digest": "sha256:" + hashlib.sha256(payload).hexdigest(), "size": len(payload)}
+
+    config = json.dumps({"architecture": "amd64", "os": "linux", "config": {"User": "10001:10001"}}).encode()
+    if fault == "large":
+        config += b" " * (4 * 1024**2)
+    layer = b"image layer"
+    config_row, layer_row = descriptor(config), descriptor(layer)
+    if fault == "metadata-size":
+        config_row["size"] += 1
+    elif fault == "layer-size":
+        layer_row["size"] += 1
+    manifest = json.dumps({"config": config_row, "layers": [layer_row]}).encode()
+    index = json.dumps({"manifests": [dict(descriptor(manifest), platform={"architecture": "amd64", "os": "linux"})]}).encode()
+    archive = tmp_path / "image.tar"
+    payloads = [index, manifest, config, layer]
+    if fault == "duplicate":
+        payloads.append(config)
+    with tarfile.open(archive, "w") as tar:
+        for payload in payloads:
+            member = tarfile.TarInfo("blobs/sha256/" + hashlib.sha256(payload).hexdigest())
+            member.size = len(payload)
+            tar.addfile(member, io.BytesIO(payload))
+    metadata = tmp_path / "metadata.json"
+    metadata.write_text(json.dumps({"containerimage.digest": descriptor(index)["digest"]}))
+    result = subprocess.run(
+        [sys.executable, "-IBO", str(SCRIPTS / "verify_oci_export.py"), str(archive), str(metadata)],
+        capture_output=True, text=True, check=False,
+    )
+    if error is None:
+        assert result.returncode == 0, result.stderr
+        assert json.loads(result.stdout)["layers"] == [layer_row["digest"]]
+    else:
+        assert result.returncode == 1
+        assert error in result.stderr

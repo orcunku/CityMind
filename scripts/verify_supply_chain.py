@@ -7,9 +7,12 @@ import csv
 from email.parser import BytesParser
 import hashlib
 from importlib.metadata import distributions
+import io
 import json
+import os
 from pathlib import Path
 import re
+import stat
 from urllib.parse import quote
 from zipfile import ZipFile
 
@@ -93,24 +96,68 @@ def verify_lock(lock, packages):
                 f"approved wheel version or SHA-256 missing from lock: {key}")
 
 
+def verify_archive_record(wheel, metadata_path):
+    record_path = metadata_path.rsplit("/", 1)[0] + "/RECORD"
+    signatures = {record_path + ".jws", record_path + ".p7s"}
+    members = {}
+    seen = set()
+    for member in wheel.infolist():
+        name = member.filename.removesuffix("/")
+        require(name and name not in seen and not {"", ".", ".."}.intersection(name.split("/"))
+                and "\\" not in name and member.orig_filename == member.filename
+                and not stat.S_ISLNK(member.external_attr >> 16),
+                f"unsafe, duplicate or symlinked wheel member: {name}")
+        seen.add(name)
+        if not member.is_dir():
+            members[name] = member
+    require(record_path in members and members[record_path].file_size <= 16 * 1024**2,
+            "wheel RECORD is missing or exceeds verification bound")
+    expected = members.keys() - signatures
+    verified = set()
+    with wheel.open(members[record_path]) as stream:
+        for row in csv.reader(io.TextIOWrapper(stream, encoding="utf-8", newline="")):
+            require(len(row) == 3, "invalid wheel RECORD row")
+            name, digest, size = row
+            require(name in expected and name not in verified, f"unexpected or duplicate wheel RECORD member: {name}")
+            verified.add(name)
+            if name == record_path:
+                require(not (digest or size), "wheel RECORD must not hash itself")
+                continue
+            member = members[name]
+            algorithm, separator, pin = digest.partition("=")
+            require(separator and algorithm in {"sha256", "sha384", "sha512"}
+                    and size.isascii() and size.isdecimal() and int(size) == member.file_size,
+                    f"invalid wheel RECORD hash or size: {name}")
+            with wheel.open(member) as payload:
+                observed = base64.urlsafe_b64encode(hashlib.file_digest(payload, algorithm).digest())
+            require(observed.decode().rstrip("=") == pin, f"wheel RECORD digest differs: {name}")
+    require(verified == expected, "wheel RECORD does not cover every archive member")
+
+
 def verify_wheels(directory, packages):
     selected = {row["filename"] for row in packages.values()}
     require(len(selected) == len(packages) and {path.name for path in directory.iterdir()} == selected,
             "wheelhouse differs from the approved artifact inventory")
     for name, record in packages.items():
         path = directory / record["filename"]
-        require(checksum(path) == record["sha256"], f"wheel SHA-256 mismatch: {path.name}")
-        with ZipFile(path) as wheel:
-            descriptors = [entry for entry in wheel.infolist()
-                           if re.fullmatch(r"[^/]+\.dist-info/METADATA", entry.filename)]
-            require(len(descriptors) == 1 and descriptors[0].file_size <= 1024**2,
-                    f"invalid wheel metadata: {path.name}")
-            with wheel.open(descriptors[0]) as stream:
-                metadata = BytesParser().parsebytes(stream.read(1024**2 + 1))
-            require(metadata.get_all("Name") and len(metadata.get_all("Name")) == 1
-                    and name_key(metadata["Name"]) == name
-                    and metadata.get_all("Version") == [record["version"]],
-                    f"wheel metadata differs from approved package: {name}")
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        with os.fdopen(fd, "rb") as source:
+            require(stat.S_ISREG(os.fstat(source.fileno()).st_mode), f"expected regular wheel: {path.name}")
+            require(hashlib.file_digest(source, "sha256").hexdigest() == record["sha256"],
+                    f"wheel SHA-256 mismatch: {path.name}")
+            source.seek(0)
+            with ZipFile(source) as wheel:
+                descriptors = [entry for entry in wheel.infolist()
+                               if re.fullmatch(r"[^/]+\.dist-info/METADATA", entry.filename)]
+                require(len(descriptors) == 1 and descriptors[0].file_size <= 1024**2,
+                        f"invalid wheel metadata: {path.name}")
+                with wheel.open(descriptors[0]) as stream:
+                    metadata = BytesParser().parsebytes(stream.read(1024**2 + 1))
+                require(metadata.get_all("Name") and len(metadata.get_all("Name")) == 1
+                        and name_key(metadata["Name"]) == name
+                        and metadata.get_all("Version") == [record["version"]],
+                        f"wheel metadata differs from approved package: {name}")
+                verify_archive_record(wheel, descriptors[0].filename)
 
 
 def verify_install(paths, packages):

@@ -223,8 +223,9 @@ approved wheel manifest with `schema: 1`, a `profile`, its `lock_sha256` and a
 selected wheel's `version`, `filename` and `sha256`. Keep acquisition separate
 from offline install and verification. Give the verifier the independently
 held manifest SHA-256. It checks that each selected wheel is approved by
-the lock, that its bytes and embedded name/version match, and that the
-wheelhouse has no extra artifacts.
+the lock, that its bytes and embedded name/version match, that its internal
+RECORD verifies every payload member, and that the wheelhouse has no extra
+artifacts.
 
 ```bash
 umask 077
@@ -276,6 +277,53 @@ virtual environments. The test did not resolve CityMind profiles, prove
 Gemini absence in an official clean install, or qualify interpreter parity.
 
 ### Verified local image construction
+
+#### Authenticate the Debian archive intake
+
+Use the approved signing-key fingerprint, keyring digest and exact InRelease
+digest. Obtain the index names and compressed bytes from the same Debian
+security snapshot. Select one supported compression per architecture. The
+amd64 index is required. Add the all index when needed for complete coverage.
+
+```bash
+env -i PATH=/usr/bin:/bin LC_ALL=C /usr/bin/python3 -sEB scripts/verify_debian_snapshot.py \
+  --policy requirements/locks/bookworm-runtime-amd64 \
+  --keyring "$keyring" --keyring-sha256 "$keyring_pin" --signer "$signing_fingerprint" \
+  --inrelease "$inrelease" --inrelease-sha256 "$inrelease_pin" --suite "$signed_suite" \
+  --index main/binary-amd64/Packages.xz "$amd64_index" --output "$archive_receipt"
+```
+
+By default the signed Release must be valid at verification time. Supply
+`--historical-at YYYYMMDDThhmmssZ` only with the Owner-approved reference for
+that snapshot. Its Date, signing time and Valid-Until must cover that
+reference. Confirm the snapshot and suite choice independently. The receipt
+binds all 16 exact versions and architectures to signed pool paths, lengths
+and SHA-256 values that also match the source-pinned closure.
+
+For approved wheel or Debian transfer, construct an independently pinned JSON
+plan with schema 1 and a `files` list. Each record has `name`, `url`, `size`
+and `sha256`. Use the intended staged filename and the exact HTTPS URL from
+the approved source. For Debian use the signed pool path from the archive
+receipt under the approved snapshot origin. For wheels use the exact locked
+wheel digest and matching registry URL and size. An HTTP redirect stops
+the run and requires a newly reviewed URL. Run from an owned private
+parent with a fresh output leaf.
+
+```bash
+env -i PATH=/usr/bin:/bin LC_ALL=C /usr/bin/timeout 1200 \
+  /usr/bin/python3 -sEB scripts/acquire_p04_archives.py \
+  --plan "$owner_pinned_plan" --plan-sha256 "$plan_pin" --max-bytes "$approved_bytes" \
+  --output "$fresh_archive_directory" > "$transfer_receipt"
+```
+
+Record the actual exit and keep receipts from failed transfers. Only a
+completed run and the subsequent profile or Debian archive verifier grant
+archive admission. Keep the 3 GiB reserve and approved staging cap. Verify
+wheel publisher provenance separately before using a staged profile.
+
+For one deduplicated wheel depot, pass `--flat-depot` to
+`scripts/stage_verified_wheels.py LOCKS DEPOT OUTPUT`. Compare the four
+generated wheel manifests against their approved pins before installation.
 
 Stage the reviewed Linux amd64 base as a local OCI layout. Obtain its approved
 manifest SHA-256 and exact CPython patch version independently. Stage each
