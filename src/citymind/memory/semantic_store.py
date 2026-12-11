@@ -318,6 +318,8 @@ def search_semantic_documents(
         ) from None
 
     documents = []
+    allowed_ids = set(document_ids) if document_ids is not None else None
+    seen_ids = set()
     for vector_id, document, metadata, distance in zip(*columns, strict=True):
         result = {
             "vector_id": vector_id,
@@ -327,10 +329,15 @@ def search_semantic_documents(
         }
         try:
             validate_retrieval_result(result)
+            if allowed_ids is not None and vector_id not in allowed_ids:
+                raise SemanticStoreError("Retrieved document outside authorized ID scope")
+            if vector_id in seen_ids:
+                raise SemanticStoreError("Duplicate retrieved document ID")
         except SemanticStoreError:
             if not skip_invalid:
                 raise
             continue
+        seen_ids.add(vector_id)
         documents.append(result)
 
     return sorted(documents, key=lambda row: (row["distance"], row["vector_id"]))[:limit]
@@ -359,6 +366,9 @@ def validate_retrieval_result(result: dict) -> None:
             raise SemanticStoreError(
                 "Invalid retrieved document"
             )
+
+    if len(result["vector_id"]) > 256:
+        raise SemanticStoreError("Invalid retrieved document ID")
 
     metadata = result.get("metadata")
 

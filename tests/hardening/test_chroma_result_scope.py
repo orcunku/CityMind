@@ -1,0 +1,40 @@
+"""Validate embedded retrieval results before they reach callers."""
+
+from contextlib import nullcontext
+from types import SimpleNamespace
+
+import pytest
+
+from citymind.memory import semantic_store
+
+
+@pytest.mark.parametrize(
+    ("ids", "returned_id", "message"),
+    [
+        (["allowed"], "outside", "outside authorized ID scope"),
+        (None, "allowed", "Duplicate retrieved document ID"),
+        (["allowed"], "x" * 257, "Invalid retrieved document ID"),
+    ],
+)
+def test_result_scope_and_identity_contract(monkeypatch, tmp_path, ids, returned_id, message):
+    (tmp_path / "chroma.sqlite3").touch()
+    metadata = {"source_type": "knowledge", "source_id": "source", "source_reference": "fixture:1"}
+    exact = {
+        "ids": ["allowed", returned_id], "documents": ["a", "b"],
+        "metadatas": [metadata, metadata], "embeddings": [[1.0], [1.0]],
+    }
+    approximate = {key: [exact[key]] for key in ("ids", "documents", "metadatas")}
+    approximate["distances"] = [[0.0, 0.0]]
+    collection = SimpleNamespace(count=lambda: 2, get=lambda **kwargs: exact,
+                                 query=lambda **kwargs: approximate)
+    client = SimpleNamespace(get_collection=lambda **kwargs: collection)
+    monkeypatch.setattr(semantic_store, "persistent_client", lambda _: nullcontext(client))
+    monkeypatch.setattr(semantic_store, "validate_collection_compatibility", lambda *_: None)
+    provider = SimpleNamespace(dimension=1, embed_query=lambda _: [1.0])
+
+    with pytest.raises(semantic_store.SemanticStoreError, match=message):
+        semantic_store.search_semantic_documents("test", provider, tmp_path, document_ids=ids)
+    result = semantic_store.search_semantic_documents(
+        "test", provider, tmp_path, document_ids=ids, skip_invalid=True,
+    )
+    assert [row["vector_id"] for row in result] == ["allowed"]
