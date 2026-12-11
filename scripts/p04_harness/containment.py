@@ -173,6 +173,9 @@ def drop_worker_authority():
     caps = (ctypes.c_uint32 * 6)()
     checked(LIBC.capset(header, caps))
     install_seccomp()
+    require(resource.getrlimit(resource.RLIMIT_FSIZE) == (LIMIT, LIMIT)
+            and resource.getrlimit(resource.RLIMIT_CORE) == (0, 0),
+            "worker resource limits differ from required hard and soft limits")
     observed = status()
     require(observed["NoNewPrivs"] == "1" and observed["Seccomp"] == "2"
             and all(int(observed[name], 16) == 0

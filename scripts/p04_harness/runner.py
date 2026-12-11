@@ -311,25 +311,59 @@ def init(args, doc, baseline, kernel):
     return 0 if child.returncode == 0 else 1
 
 
-def process_members(init_pid, deadline):
-    pending, visited = [init_pid], set()
-    while pending:
-        pid = pending.pop()
-        if pid in visited:
-            continue
-        require(len(visited) < 1024 and time.monotonic() < deadline, "process inventory limit")
-        visited.add(pid)
-        try:
-            threads = list(Path(f"/proc/{pid}/task").iterdir())
-        except FileNotFoundError:
-            continue
-        require(len(threads) <= 1024, "thread inventory limit")
-        yield pid
-        for thread in threads:
-            try:
-                pending.extend(map(int, (thread / "children").read_text().split()))
-            except FileNotFoundError:
+def process_members(init_pid, pid_namespace, deadline):
+    """Observe the authenticated PID namespace, including reparented members."""
+    with os.scandir("/proc") as processes:
+        for index, entry in enumerate(processes):
+            require(index < 32768 and time.monotonic() < deadline, "process inventory limit")
+            if not entry.name.isascii() or not entry.name.isdecimal():
                 continue
+            pid = int(entry.name)
+            if pid == init_pid:
+                continue
+            try:
+                status = dict(line.split(":", 1) for line in (Path(entry.path) / "status").read_text().splitlines())
+                # Workers inherit the mapped host UID. A nested PID namespace
+                # also has at least one PID beyond the observer's namespace.
+                if (int(status["Uid"].split()[0]) != os.getuid()
+                        or len(status["NSpid"].split()) < 2):
+                    continue
+                if status["State"].split()[0] in {"Z", "X"} and int(status["Threads"]) == 1:
+                    continue
+                try:
+                    namespace = os.readlink(f"/proc/{pid}/ns/pid")
+                except FileNotFoundError:
+                    require(not (Path(entry.path) / "status").exists(),
+                            "live process lost its PID namespace identity")
+                    continue
+                if namespace == pid_namespace:
+                    yield pid
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+
+
+def regular_marker(directory, name):
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    fd = os.open(directory, flags)
+    try:
+        try:
+            return stat.S_ISREG(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode)
+        except FileNotFoundError:
+            return False
+    finally:
+        os.close(fd)
+
+
+def verify_worker_limits(limits):
+    expected = {"Max file size": (str(PER_FILE), str(PER_FILE)), "Max core file size": ("0", "0")}
+    observed = {}
+    for line in limits:
+        for name in expected:
+            if line.startswith(name + " "):
+                require(name not in observed, "duplicate worker resource limit")
+                observed[name] = tuple(line[len(name):].split())
+    require(observed == {name: (*values, "bytes") for name, values in expected.items()},
+            "worker resource limits differ from required hard and soft limits")
 
 
 def deleted_mapping_keys(lines, device, deadline):
@@ -382,7 +416,7 @@ class Storage:
         self.last = None
         self.last_deleted = {"inodes": 0, "logical": 0, "allocated": 0}
 
-    def sample(self, *, init_pid=None, scratch_mount=None):
+    def sample(self, *, init_pid=None, pid_namespace=None, scratch_mount=None):
         now = time.monotonic()
         if self.last is not None:
             self.max_gap = max(self.max_gap, now - self.last)
@@ -432,40 +466,69 @@ class Storage:
         # verified scratch mount. PID 1 holds no worker allocations.
         deleted = set()
         if init_pid is not None:
-            for pid in process_members(init_pid, now + INTERVAL):
-                if pid == init_pid:
-                    continue
+            require(pid_namespace is not None, "missing authenticated PID namespace")
+            process_count = 0
+            read_flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
+            for pid in process_members(init_pid, pid_namespace, now + INTERVAL):
+                process_count += 1
+                require(process_count <= 1024, "process inventory limit")
                 try:
                     process_fd = os.open(f"/proc/{pid}", flags)
                 except FileNotFoundError:
                     continue
                 try:
-                    descriptors = os.open("fd", flags, dir_fd=process_fd)
+                    require(os.readlink("ns/pid", dir_fd=process_fd) == pid_namespace,
+                            "process identity changed during sampling")
+                    with os.fdopen(os.open("limits", read_flags, dir_fd=process_fd), "r") as limits:
+                        verify_worker_limits(limits)
+                    tasks = os.open("task", flags, dir_fd=process_fd)
                     try:
-                        with os.scandir(descriptors) as files:
-                            for count, fd in enumerate(files):
-                                require(count < 4096 and time.monotonic() - now < INTERVAL,
-                                        "descriptor inventory limit")
+                        names = os.listdir(tasks)
+                        require(0 < len(names) <= 1024 and str(pid) in names,
+                                "missing or excessive task inventory")
+                        with os.fdopen(os.open("status", read_flags, dir_fd=process_fd), "r") as status:
+                            require(any(line.startswith("State:") and line.split()[1] not in {"Z", "X"}
+                                        for line in status), "process leader unavailable for mapping observation")
+                        for name in names:
+                            require(time.monotonic() - now < INTERVAL, "task inventory deadline")
+                            task = os.open(name, flags, dir_fd=tasks)
+                            try:
+                                descriptors = os.open("fd", flags, dir_fd=task)
                                 try:
-                                    st = fd.stat()
-                                    if stat.S_ISREG(st.st_mode) and st.st_nlink == 0:
-                                        info_fd = os.open(f"fdinfo/{fd.name}", os.O_RDONLY | os.O_NOFOLLOW |
-                                                          os.O_CLOEXEC, dir_fd=process_fd)
-                                        with os.fdopen(info_fd, "r") as stream:
-                                            info = stream.read(4097)
-                                        require(len(info) <= 4096, "oversized descriptor metadata")
-                                        ids = [row for row in info.splitlines() if row.startswith("mnt_id:")]
-                                        require(ids == [f"mnt_id:\t{scratch_mount}"] and st.st_dev == self.device,
-                                                "unattributed deleted open file")
-                                        require(fd.stat() == st, "deleted open descriptor changed during sampling")
-                                        add(st)
-                                        deleted.add((st.st_dev, st.st_ino))
-                                except FileNotFoundError:
-                                    continue
+                                    with os.scandir(descriptors) as files:
+                                        for count, fd in enumerate(files):
+                                            require(count < 4096 and time.monotonic() - now < INTERVAL,
+                                                    "descriptor inventory limit")
+                                            try:
+                                                st = fd.stat()
+                                                if not stat.S_ISREG(st.st_mode) or st.st_nlink != 0:
+                                                    continue
+                                                info_fd = os.open(f"fdinfo/{fd.name}", read_flags, dir_fd=task)
+                                                with os.fdopen(info_fd, "r") as stream:
+                                                    info = stream.read(4097)
+                                                require(len(info) <= 4096, "oversized descriptor metadata")
+                                                ids = [row for row in info.splitlines() if row.startswith("mnt_id:")]
+                                                require(ids == [f"mnt_id:\t{scratch_mount}"]
+                                                        and st.st_dev == self.device,
+                                                        "unattributed deleted open file")
+                                                require(fd.stat() == st,
+                                                        "deleted open descriptor changed during sampling")
+                                                add(st)
+                                                deleted.add((st.st_dev, st.st_ino))
+                                            except FileNotFoundError:
+                                                continue
+                                finally:
+                                    os.close(descriptors)
+                            finally:
+                                os.close(task)
+                        require(set(os.listdir(tasks)) == set(names), "task inventory changed during sampling")
+                        account_deleted_mappings(pid, self.device, now + INTERVAL, entries, deleted, add,
+                                                 process_fd=process_fd)
+                        with os.fdopen(os.open("status", read_flags, dir_fd=process_fd), "r") as status:
+                            require(any(line.startswith("State:") and line.split()[1] not in {"Z", "X"}
+                                        for line in status), "process leader exited during mapping observation")
                     finally:
-                        os.close(descriptors)
-                    account_deleted_mappings(pid, self.device, now + INTERVAL, entries, deleted, add,
-                                             process_fd=process_fd)
+                        os.close(tasks)
                 except FileNotFoundError:
                     try:
                         os.stat("stat", dir_fd=process_fd, follow_symlinks=False)
@@ -761,7 +824,7 @@ def run_phase(args, doc, baseline, kernel, phase, scratch_root, output, storage,
     parent = kernel.namespace_identifiers()
     stdout = bytearray()
     stderr = bytearray()
-    ready = terminal = init_pid = init_fd = scratch_mount = None
+    ready = terminal = init_pid = init_fd = scratch_mount = pid_namespace = None
     network = None
     caused_death = None
     permitted = False
@@ -795,8 +858,8 @@ def run_phase(args, doc, baseline, kernel, phase, scratch_root, output, storage,
                 now = time.monotonic()
                 require_phase_active(now, deadline, phase)
                 if case and init_pid is not None:
-                    if case == "Q8" and (scratch / "deleted-open").is_file():
-                        deleted = storage.sample(init_pid=init_pid, scratch_mount=scratch_mount)
+                    if case == "Q8" and regular_marker(scratch, "deleted-open"):
+                        deleted = storage.sample(init_pid=init_pid, pid_namespace=pid_namespace, scratch_mount=scratch_mount)
                         if deleted:
                             expected = decode(bounded_read(scratch / "deleted-open", 256)[0])
                             require(expected.keys() == {"logical", "allocated"}
@@ -804,11 +867,19 @@ def run_phase(args, doc, baseline, kernel, phase, scratch_root, output, storage,
                                     and storage.last_deleted == {"inodes": 1, **expected},
                                     "deleted scratch allocation was double counted or undercounted")
                             observed_deleted_open = storage.last_deleted.copy()
-                    if (scratch / "descendant-ready").is_file() and not descendants:
-                        for member in process_members(init_pid, now + INTERVAL):
+                    if regular_marker(scratch, "descendant-ready") and not descendants:
+                        for member in process_members(init_pid, pid_namespace, now + INTERVAL):
                             if member != init_pid:
                                 try:
-                                    descendants[member] = os.pidfd_open(member)
+                                    handle = os.pidfd_open(member)
+                                    try:
+                                        require(os.readlink(f"/proc/{member}/ns/pid") == pid_namespace
+                                                and not pidfd_dead(handle),
+                                                "descendant identity changed before pinning")
+                                    except BaseException:
+                                        os.close(handle)
+                                        raise
+                                    descendants[member] = handle
                                 except ProcessLookupError:
                                     continue
                         require(descendants, "synthetic descendant not observed")
@@ -822,7 +893,7 @@ def run_phase(args, doc, baseline, kernel, phase, scratch_root, output, storage,
                             arm_death_probe(arm, launcher, init_pid, init_fd, descendants, permitted)
                 if now >= next_sample:
                     require(now - next_sample < INTERVAL, "missed storage sampling observation")
-                    storage.sample(init_pid=init_pid, scratch_mount=scratch_mount)
+                    storage.sample(init_pid=init_pid, pid_namespace=pid_namespace, scratch_mount=scratch_mount)
                     next_sample += INTERVAL
                 for event, _ in streams.select(max(0, min(deadline, next_sample) - time.monotonic())):
                     target = event.data
@@ -845,8 +916,9 @@ def run_phase(args, doc, baseline, kernel, phase, scratch_root, output, storage,
                                     "unable to bind verified namespace PID 1")
                             ready = value
                             scratch_mount = value["scratch_mount"]
+                            pid_namespace = value["namespaces"]["pid"]
                             init_pid = pid
-                            storage.sample(init_pid=init_pid, scratch_mount=scratch_mount)
+                            storage.sample(init_pid=init_pid, pid_namespace=pid_namespace, scratch_mount=scratch_mount)
                             require(time.monotonic() < deadline and not pidfd_dead(init_fd),
                                     "init unavailable before permit")
                             network = capture_network_evidence(scratch)
@@ -906,8 +978,8 @@ def run_phase(args, doc, baseline, kernel, phase, scratch_root, output, storage,
                                   "startup_permitted": permitted, "teardown": teardown,
                                   "cleanup": "retained", "publication": publication}
                 if case in {"Q3", "Q4"}:
-                    failure.record["collection_started"] = (private_state / "collection-started").is_file()
-                    failure.record["execution_started"] = (private_state / "execution-started").is_file()
+                    failure.record["collection_started"] = regular_marker(private_state, "collection-started")
+                    failure.record["execution_started"] = regular_marker(private_state, "execution-started")
                 publish(output / f"{case or phase}.failure.json", encode(failure.record))
                 raise failure
     if case:

@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 HERE = Path(__file__).absolute().parent
 RUNNER = runpy.run_path(str(HERE / "runner.py"))
@@ -232,6 +233,61 @@ with tempfile.TemporaryFile(dir=sys.argv[2]) as scratch:
             capture_output=True, text=True, timeout=5,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_task_only_descriptor_is_counted_and_dead_leader_fails_closed(self):
+        state = self.root / "state"
+        out = self.root / "output"
+        state.mkdir()
+        out.mkdir()
+        proc = self.root / "proc"
+        for name in ("ns", "task/10/fd", "task/11/fd", "task/11/fdinfo"):
+            (proc / name).mkdir(parents=True)
+        (proc / "ns/pid").symlink_to("pid:[42]")
+        (proc / "limits").write_text(
+            "Max file size 8388608 8388608 bytes\nMax core file size 0 0 bytes\n"
+        )
+        (proc / "maps").touch()
+        (proc / "status").write_text("State: S (sleeping)\n")
+        open_fd = os.open(state / "held", os.O_CREAT | os.O_RDWR, 0o600)
+        self.addCleanup(os.close, open_fd)
+        os.write(open_fd, b"task-only file")
+        (state / "held").unlink()
+        info = os.fstat(open_fd)
+        (proc / "task/11/fd/7").symlink_to(f"/proc/self/fd/{open_fd}")
+        (proc / "task/11/fdinfo/7").write_text("mnt_id:\t21\n")
+        real_open = os.open
+
+        def proc_open(path, *args, **kwargs):
+            return real_open(proc if path == "/proc/10" else path, *args, **kwargs)
+
+        sample = RUNNER["Storage"](state, out)
+        with patch.dict(sample.sample.__globals__, process_members=lambda *args: iter((10,))):
+            with patch.object(os, "open", side_effect=proc_open):
+                sample.sample(init_pid=1, pid_namespace="pid:[42]", scratch_mount=21)
+                self.assertEqual(sample.last_deleted, {
+                    "inodes": 1, "logical": info.st_size, "allocated": info.st_blocks * 512,
+                })
+                (proc / "status").write_text("State: Z (zombie)\n")
+                with self.assertRaisesRegex(RuntimeError, "leader unavailable"):
+                    sample.sample(init_pid=1, pid_namespace="pid:[42]", scratch_mount=21)
+
+    def test_marker_requires_a_regular_leaf_without_following_symlinks(self):
+        marker = RUNNER["regular_marker"]
+        (self.root / "file").touch()
+        (self.root / "alias").symlink_to(self.root / "file")
+        self.assertTrue(marker(self.root, "file"))
+        self.assertFalse(marker(self.root, "alias"))
+        self.assertFalse(marker(self.root, "missing"))
+
+    def test_worker_limit_observation_requires_both_bounds_and_units(self):
+        verify = RUNNER["verify_worker_limits"]
+        exact = ["Max file size     8388608     8388608     bytes",
+                 "Max core file size     0     0     bytes"]
+        verify(exact)
+        for limits in (exact[:1], [exact[0].replace("8388608", "unlimited", 1), exact[1]],
+                       [exact[0], exact[1].replace("bytes", "files")], exact + exact[:1]):
+            with self.assertRaises(RuntimeError):
+                verify(limits)
 
     def test_sparse_hardlinks_are_counted_once_in_both_dimensions(self):
         state = self.root / "state"
