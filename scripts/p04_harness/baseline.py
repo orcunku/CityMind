@@ -8,12 +8,13 @@ import stat
 import time
 import types
 
-REPO = Path("/workspaces/CityMind")
-VENV = REPO / ".venv-multiprovider"
+FROZEN_REPO = Path("/workspaces/CityMind")
+SUCCESSOR = Path("/home/codespace/citymind-p04-successor")
+VENV = FROZEN_REPO / ".venv-multiprovider"
 BASE = Path("/home/codespace/.local/share/uv/python/cpython-3.12.3-linux-x86_64-gnu")
 PYTHON = VENV / "bin/python"
 EVIDENCE = Path("/workspaces/citymind-reports/evidence")
-AUDIT = REPO / "data/audit/audit.jsonl"
+AUDIT = FROZEN_REPO / "data/audit/audit.jsonl"
 PREPARATION = Path("/home/codespace/citymind-hermetic-harness-prep-01/integrity.py")
 PREPARATION_SHA = "249cbefe53b06c39bfaa764f89cf3a441cbdb94d3fab1fc90109a155d660f715"
 FIXTURE_SHA = "6fb3e9d6f792a9df5c1a045a535b2e236dfe471c24d2c37bdb16c641b9b054dc"
@@ -22,7 +23,10 @@ NATIVE = tuple(Path(name) for name in (
     "/usr/bin/readlink", "/usr/bin/mktemp", "/usr/bin/rmdir", "/usr/bin/touch",
     "/usr/sbin/ip", "/usr/bin/ip", "/etc/ld.so.cache", "/etc/python3.12/sitecustomize.py",
 ))
-READONLY_SOURCES = tuple(map(str, (REPO, EVIDENCE, BASE, Path("/usr"), Path("/etc/ld.so.cache"))))
+READONLY_SOURCES = tuple(map(str, (
+    SUCCESSOR / "src", SUCCESSOR / "tests", SUCCESSOR / "scripts",
+    AUDIT, VENV, BASE, Path("/usr"), Path("/etc/ld.so.cache"),
+)))
 NOFOLLOW = os.O_NOFOLLOW | os.O_CLOEXEC
 
 
@@ -108,7 +112,7 @@ def checkout(deadline, prep):
     git = lambda *args: prep.git(deadline, *args)
     branch = git("symbolic-ref", "--short", "HEAD").decode().strip()
     head, tree = git("rev-parse", "HEAD", "HEAD^{tree}").decode().splitlines()
-    index = prep.digest(REPO / ".git/index")
+    index = prep.digest(FROZEN_REPO / ".git/index")
     require(not git("diff", "--cached", "--name-only", "-z")
             and not git("diff", "--no-ext-diff", "--no-textconv", "--check"), "index or whitespace drift")
     status = prep.null_rows(git("status", "--porcelain=v1", "--untracked-files=all", "-z"))
@@ -117,16 +121,16 @@ def checkout(deadline, prep):
         fields, name = row.split("\t", 1)
         mode, _, stage = fields.split()
         require(stage == "0" and prep.safe_relative(name) and name not in tracked, "invalid index entry")
-        tracked[name] = {"filesystem": prep.file_snapshot(REPO / name, mode)}
+        tracked[name] = {"filesystem": prep.file_snapshot(FROZEN_REPO / name, mode)}
     caches = prep.null_rows(git("ls-files", "--others", "--ignored", "--exclude-standard",
                                  "-z", "--", "src", "tests", "scripts", "docs"))
-    require(prep.digest(REPO / ".git/index") == index, "index drift during snapshot")
+    require(prep.digest(FROZEN_REPO / ".git/index") == index, "index drift during snapshot")
     return tracked, {
         "branch": branch, "head": head, "tree": tree, "index": index,
         "tracked_count": len(tracked),
         "tracked_sha256": digest(canonical({path: item["filesystem"] for path, item in tracked.items()})),
         "status": sorted(status),
-        "ignored_sha256": digest(canonical({name: prep.file_snapshot(REPO / name, None) for name in caches})),
+        "ignored_sha256": digest(canonical({name: prep.file_snapshot(FROZEN_REPO / name, None) for name in caches})),
     }
 
 

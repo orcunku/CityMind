@@ -91,6 +91,29 @@ class ExecutionInputs(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "outside bound roots"):
             snapshot()
 
+    def test_successor_snapshot_binds_source_bytes_and_rejects_extra_files(self):
+        for attribute in ("system.posix_acl_access", "system.posix_acl_default"):
+            if attribute in os.listxattr(self.root):
+                os.removexattr(self.root, attribute)
+
+        def git(*args):
+            subprocess.run(["/usr/bin/git", "-C", str(self.root), *args],
+                           env=RUNNER["BOOT_ENV"], check=True, capture_output=True)
+
+        git("init", "-q")
+        source = self.root / "example.txt"
+        source.write_bytes(b"approved\n")
+        git("add", "example.txt")
+        git("-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "-qm", "test")
+        snapshot = INPUTS["successor_identity"]
+        actual = snapshot(self.root, time.monotonic() + 3)
+        manifest = hashlib.sha256(source.read_bytes()).hexdigest() + "  example.txt\n"
+        self.assertEqual(actual["manifest_sha256"], hashlib.sha256(manifest.encode()).hexdigest())
+        self.assertEqual(actual["tracked_count"], 1)
+        (self.root / "extra").touch()
+        with self.assertRaisesRegex(ValueError, "drift or extra files"):
+            snapshot(self.root, time.monotonic() + 3)
+
     def test_preload_and_nofollow_reject_unsafe_host_fixtures(self):
         preload = self.root / "ld.so.preload"
         INPUTS["absence"](preload)
@@ -108,11 +131,12 @@ class ExecutionInputs(unittest.TestCase):
             INPUTS["read_config"](alias / "helper")
 
     def test_execution_gate_rejects_role_and_inventory_mismatches(self):
-        expected = {"schema": 2, "roles": {"import_roots": ["/approved"]},
+        expected = {"schema": 2, "roles": {"import_roots": ["/approved"], "mount_sources": ["/mount"]},
                     "entries": {"interpreter": "python", "native": "library"}}
         doc = valid_release()
         doc["execution"]["inventory_sha256"] = RUNNER["sha"](INPUTS["encode"](expected))
         fixture = types.SimpleNamespace(PREPARATION=self.root / "helper", PREPARATION_SHA=PIN,
+                                        READONLY_SOURCES=("/mount",),
                                         checked_module=lambda *args: object(),
                                         checkout=lambda *args: ({}, doc["checkout"]))
         verification = RUNNER["verify_execution"]

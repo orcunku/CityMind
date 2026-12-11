@@ -5,6 +5,7 @@ import errno
 import os
 from pathlib import Path
 import resource
+import stat
 import subprocess
 
 LIBC = ctypes.CDLL(None, use_errno=True)
@@ -62,7 +63,7 @@ def mount_source_identity(path):
     return (info.st_dev, info.st_ino, info.st_mode)
 
 
-def prepare_root(root, scratch, sources, parent_namespaces, repo, control, *, probe_directory=None):
+def prepare_root(root, scratch, sources, parent_namespaces, audit, control, *, probe_directory=None):
     require(os.getpid() == 1 and os.getuid() == os.getgid() == 0, "C2 init mapping")
     inside = namespace_identifiers()
     require(all(inside[name] != original for name, original in parent_namespaces.items()),
@@ -142,7 +143,7 @@ def prepare_root(root, scratch, sources, parent_namespaces, repo, control, *, pr
             "mounted input identity changed after pivot")
     require(Path("/proc/1/status").exists() and os.readlink("/proc/self") == "1"
             and not Path("/proc").joinpath("sys").exists(), "unexpected procfs view")
-    require((repo / "data/audit/audit.jsonl").is_file(), "approved audit bind is missing")
+    require(stat.S_ISREG(audit.lstat().st_mode), "approved audit bind is missing")
     return inside, scratch_id
 
 

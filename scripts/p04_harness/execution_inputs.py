@@ -6,17 +6,23 @@ import os
 from pathlib import Path
 import stat
 import struct
+import subprocess
 import sys
 import time
 
 SCHEMA = 2
 MIB = 1024**2
-REPO = Path("/workspaces/CityMind")
-VENV = REPO / ".venv-multiprovider"
+FROZEN_REPO = Path("/workspaces/CityMind")
+SUCCESSOR = Path("/home/codespace/citymind-p04-successor")
+VENV = FROZEN_REPO / ".venv-multiprovider"
 PREPARATION = Path("/home/codespace/citymind-hermetic-harness-prep-01/integrity.py")
-NETWORK = REPO / "scripts/evidence/network_preflight.sh"
+NETWORK = SUCCESSOR / "scripts/evidence/network_preflight.sh"
 SYSTEM_PYTHON = Path("/usr/bin/python3")
 WORKLOAD_PYTHON = VENV / "bin/python"
+AUDIT = FROZEN_REPO / "data/audit/audit.jsonl"
+MOUNT_SOURCES = (SUCCESSOR / "src", SUCCESSOR / "tests", SUCCESSOR / "scripts",
+                 AUDIT, VENV, Path("/home/codespace/.local/share/uv/python/cpython-3.12.3-linux-x86_64-gnu"),
+                 Path("/usr"), Path("/etc/ld.so.cache"))
 BOOT_ENV = {"PATH": "/usr/bin:/bin", "LC_ALL": "C"}
 PROGRAMS = (
     SYSTEM_PYTHON, WORKLOAD_PYTHON, Path("/usr/bin/unshare"), Path("/bin/bash"),
@@ -296,7 +302,58 @@ class Inventory:
         return resolved
 
 
+def successor_identity(repo, deadline):
+    fd = directory_fd(repo)
+    try:
+        info = os.fstat(fd)
+        require(stat.S_IMODE(info.st_mode) == 0o700 and info.st_uid == os.getuid()
+                and not os.listxattr(fd), "unsafe successor workspace")
+    finally:
+        os.close(fd)
+
+    def git(*args):
+        remaining = deadline - time.monotonic()
+        require(remaining > 0, "successor authentication deadline")
+        return subprocess.check_output(
+            ["/usr/bin/git", "--no-optional-locks", "-c", "core.fsmonitor=false",
+             "-c", "core.hooksPath=/dev/null", "-C", str(repo), *args],
+            env={**BOOT_ENV, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"},
+            timeout=remaining, stderr=subprocess.PIPE,
+        )
+
+    def require_clean():
+        require(not git("status", "--porcelain=v1", "--untracked-files=all", "--ignored", "-z"),
+                "successor workspace contains drift or extra files")
+
+    require_clean()
+    revision = git("rev-parse", "HEAD", "HEAD^{tree}").decode("ascii").splitlines()
+    manifest = hashlib.sha256()
+    rows = git("ls-files", "--stage", "-z").split(b"\0")[:-1]
+    require(0 < len(rows) <= 4096, "successor source inventory limit")
+    total = 0
+    for row in rows:
+        mode_hash, raw_name = row.split(b"\t", 1)
+        mode, _, stage = mode_hash.split()
+        name = os.fsdecode(raw_name)
+        path = repo / name
+        require(not Path(name).is_absolute() and ".." not in Path(name).parts
+                and all(part not in name for part in ("\n", "\r", "\\"))
+                and stage == b"0" and mode in (b"100644", b"100755")
+                and time.monotonic() < deadline, "unsafe successor source entry")
+        payload = read_config(path, 8 * MIB)
+        total += len(payload)
+        require(total <= 64 * MIB, "successor source byte limit")
+        manifest.update(hashlib.sha256(payload).hexdigest().encode("ascii") + b"  " + raw_name + b"\n")
+    require_clean()
+    require(git("rev-parse", "HEAD", "HEAD^{tree}").decode("ascii").splitlines() == revision,
+            "successor revision changed during authentication")
+    return {"path": str(repo), "head": revision[0], "tree": revision[1],
+            "tracked_count": len(rows), "manifest_sha256": manifest.hexdigest()}
+
+
 def inventory(deadline, harness):
+    require(harness == SUCCESSOR / "scripts/p04_harness", "unexpected successor harness path")
+    successor = successor_identity(SUCCESSOR, deadline)
     cfg = read_config(VENV / "pyvenv.cfg", 4096)
     settings = dict(line.split(" = ", 1) for line in cfg.decode("ascii").splitlines())
     base = clean(Path(settings["home"])).parent
@@ -327,7 +384,8 @@ def inventory(deadline, harness):
     cache_members = {item for members in cached.values() for item in members}
     executables = {path: path.resolve(strict=True) for path in PROGRAMS}
     direct = [LOADER_CACHE, Path("/etc/ld.so.conf"), PREPARATION, NETWORK,
-              REPO / ".git/config", REPO / ".git/info/exclude"]
+              FROZEN_REPO / ".git/config", FROZEN_REPO / ".git/info/exclude",
+              SUCCESSOR / ".git/config", SUCCESSOR / ".git/info/exclude", harness / "launch_verified.py"]
     allowed = (*roots, Path("/usr/lib"), *executables.values(), *direct)
     state = Inventory(deadline, allowed)
     for root in roots:
@@ -416,9 +474,11 @@ def inventory(deadline, harness):
             "roles": {"programs": {str(k): str(v) for k, v in executables.items()},
                       "import_roots": {"system_isb": system_path,
                                        "workload": [str(workload_stdlib), str(workload_stdlib / "lib-dynload"),
-                                                    str(sites), str(REPO / "src"), str(REPO / "tests/unit")]},
+                                                    str(sites), str(SUCCESSOR / "src"), str(SUCCESSOR / "tests/unit")]},
                       "helper": str(PREPARATION), "network_helper": str(NETWORK),
                       "harness": str(harness), "loader_cache": str(LOADER_CACHE),
+                      "successor": successor, "mount_sources": list(map(str, MOUNT_SOURCES)),
+                      "bootstrap": str(harness / "launch_verified.py"),
                       "kernel": list(os.uname())[0:1] + list(os.uname())[2:],
                       "environment": BOOT_ENV, "kernel_controls": controls},
             "native": edges}

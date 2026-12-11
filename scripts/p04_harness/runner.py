@@ -23,6 +23,7 @@ import types
 
 HERE = Path(__file__).absolute().parent
 REPO = HERE.parents[1]
+FROZEN_REPO = Path("/workspaces/CityMind")
 SYS_PYTHON = "/usr/bin/python3"
 BOOT_ENV = {"PATH": "/usr/bin:/bin", "LC_ALL": "C"}
 STATE = Path("/tmp/citymind-i1-state.hermetic")
@@ -184,6 +185,7 @@ def validate_release(doc, now):
             and isinstance(checkout["status"], list)
             and all(isinstance(item, str) for item in checkout["status"]), "invalid frozen checkout identity")
     require(absolute_name(doc["output"]) and not Path(doc["output"]).is_relative_to(REPO)
+            and not Path(doc["output"]).is_relative_to(FROZEN_REPO)
             and not Path(doc["output"]).is_relative_to("/workspaces/citymind-reports"), "invalid authorized output")
     if purpose == "qualification":
         require(type(doc["qualification_seconds"]) is int and doc["qualification_seconds"] == 150,
@@ -234,6 +236,8 @@ def verify_execution(doc, deadline, baseline):
     observed = verifier.inventory(deadline, HERE)
     require(sha(verifier.encode(observed)) == execution["inventory_sha256"],
             "execution inventory drift")
+    require(tuple(observed["roles"]["mount_sources"]) == baseline.READONLY_SOURCES,
+            "worker mount sources differ from the execution inventory")
     verifier.require_resolved(observed)
     require(time.monotonic() < deadline, "execution authentication exceeded its deadline")
     return execution
@@ -275,7 +279,7 @@ def init(args, doc, baseline, kernel):
     os.umask(0o077)
     boundary, mount_id = kernel.prepare_root(args.root, args.scratch,
                                               baseline.READONLY_SOURCES,
-                                              decode(args.parent), REPO, args.control,
+                                              decode(args.parent), baseline.AUDIT, args.control,
                                               probe_directory=args.probe_directory)
     for name in ("evidence_plugin.py", "synthetic.py", "test_contract.py"):
         verified_bytes(HERE / name, doc["code"][name])
@@ -637,7 +641,7 @@ def secure_cleanup(path, identity):
 def create_private_output(output):
     """Create the authorized leaf under an existing Owner-private parent."""
     require(output.is_absolute() and output.parent.resolve(strict=True) == output.parent
-            and not output.is_relative_to(REPO)
+            and not output.is_relative_to(REPO) and not output.is_relative_to(FROZEN_REPO)
             and not output.is_relative_to("/workspaces/citymind-reports"), "invalid report destination")
     fd = os.open(output.parent, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
     try:
