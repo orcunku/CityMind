@@ -3,8 +3,10 @@
 set -euo pipefail
 umask 077
 repository=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-if (( $# != 2 )) || [[ $1 != --baseline && $1 != --acceptance ]]; then
-    printf '%s\n' "Usage: $0 --baseline|--acceptance BUILD_EVIDENCE" >&2
+if ! { (( $# == 2 )) && [[ $1 == --baseline ]]; } &&
+   ! { (( $# == 7 )) && [[ $1 == --acceptance ]]; }; then
+    printf '%s\n' "Usage: $0 --baseline BUILD_EVIDENCE" \
+        "       $0 --acceptance BUILD_EVIDENCE TRIVY TRIVY_SHA256 DB_DIRECTORY DB_SHA256 METADATA_SHA256" >&2
     exit 2
 fi
 mode=${1#--}
@@ -20,18 +22,35 @@ if [[ $mode == acceptance ]]; then
 fi
 scratch=$(mktemp -d)
 mkdir "$scratch/tools" "$scratch/cache" "$scratch/images"
-bash "$repository/scripts/acquire_trivy.sh" "$scratch"
-trivy="$scratch/tools/trivy"
-"$trivy" --cache-dir "$scratch/cache" image --download-db-only --no-progress \
-    --db-repository ghcr.io/aquasecurity/trivy-db:2
-sha256sum "$scratch/cache/db/"* > "$build/trivy-database.sha256"
-cp "$scratch/cache/db/metadata.json" "$build/trivy-db-metadata.json"
+db_mount=()
+if [[ $mode == acceptance ]]; then
+    trivy=$3
+    db=$5
+    verify_pin() {
+        local path=$1 pin=$2
+        [[ $path == /* && $path == "$(realpath -e -- "$path")" && -f $path && $pin =~ ^[0-9a-f]{64}$ ]]
+        [[ $(sha256sum -- "$path" | cut -d ' ' -f1) == "$pin" ]]
+    }
+    verify_pin "$trivy" "$4"
+    verify_pin "$db/trivy.db" "$6"
+    verify_pin "$db/metadata.json" "$7"
+    db_mount=(--mount "type=bind,src=$db,dst=/cache/db,readonly")
+else
+    bash "$repository/scripts/acquire_trivy.sh" "$scratch"
+    trivy="$scratch/tools/trivy"
+    "$trivy" --cache-dir "$scratch/cache" image --download-db-only --no-progress \
+        --db-repository ghcr.io/aquasecurity/trivy-db:2
+    db="$scratch/cache/db"
+fi
+sha256sum "$db/trivy.db" "$db/metadata.json" > "$build/trivy-database.sha256"
+cp "$db/metadata.json" "$build/trivy-db-metadata.json"
 python_base=python@sha256:1475c4f5b6bcb7d35e57661d6f5d7429ec4041275633c15f2b49350ac898276d
 scan=(docker run --rm --pull never --platform linux/amd64 --network none --read-only --cap-drop ALL
     --security-opt no-new-privileges --pids-limit 96 --memory 2g
     --user "$(id -u):$(id -g)" --tmpfs /tmp:rw,noexec,nosuid,size=768m
     --env HOME=/tmp --mount "type=bind,src=$trivy,dst=/trivy,readonly"
     --mount "type=bind,src=$scratch/cache,dst=/cache"
+    "${db_mount[@]}"
     --mount "type=bind,src=$scratch/images,dst=/images,readonly"
     --mount "type=bind,src=$build,dst=/evidence"
     "$python_base" /trivy --cache-dir /cache image --offline-scan --skip-db-update --skip-java-db-update --no-progress)

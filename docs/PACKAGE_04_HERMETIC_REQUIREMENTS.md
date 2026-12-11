@@ -11,7 +11,7 @@ The original HP-01 through HP-09 labels could not be authenticated. This registe
 | Worker confinement | Verify locked read-only dependencies, scoped writable storage, dropped authority and inherited descriptor allowlist. Verify loopback-down/no-route offline predicates for the hermetic workload. |
 | Workload equivalence | Pin the full bounded interpreter dependency inventory and effective runtime pytest plugin origins and configuration. Preserve normal approved autoload and invocation. Collect exactly the 46 original and 50 added identities, then compare the ordered real execution against collection. Reject skipped, changed, duplicated, failed and xfailed/xpassed items. |
 | Terminal integrity | Compare actual outer wait, launcher/init and worker waits, privilege and timeout state, structured ledger and artifact digests. Only accept after all boundary teardown and cleanup predicates pass. Publish exclusively and preserve failure evidence. |
-| Resource control | Preserve 60/300/600 seconds for collection/execution/global, 64 MiB sampled nominally every 0.2 s, 8 MiB hard child regular-file cap and 3 GiB reserve. Attribute logical, allocated, and deleted-open bytes, including staging and supervisor output. Run Q1–Q9 in one approved 150-second envelope with no automatic retries. |
+| Resource control | Preserve 60/300/600 seconds for collection/execution/global, the 64 MiB dynamic envelope, 8 MiB hard child regular-file cap and 3 GiB reserve. Enforce bounded scratch and cgroup limits. Retain exact controlled observations and report inaccessible mapped-only inodes separately. Run Q1–Q9 in one approved 150-second envelope with no automatic retries. |
 | Full R2 limits and final certification | Preserve 1,620 s, 30 MiB persistent, 500 MiB transient, 8 MiB per file, 23 R2 and 86 adjusted directories. Reserve one successor and fifteen validation directories. Only independent Claude Code audit and Owner acceptance can close Package 04. |
 
 ## Runtime behavior in the follow-on candidate
@@ -64,14 +64,13 @@ policy, restricted proc and dev exposure and prevention of regained mount
 authority. The additional Q1 probe uses disposable scratch and a read-only
 bind. Historical audit and evidence files are outside write probes.
 
-The sampled high-water accounting reports independent logical and allocated
-values, deduplicated by device and inode. A deleted mapping is accounted
-through an already observed inode or a readable matching map_files record.
-An unobservable mapped-only scratch allocation fails closed. The worker filter denies the existing Unix descriptor-transfer entry points.
-Sampled observations cannot establish a hard aggregate quota or continuous
-lifetime observation. An unavailable mapping view or unsupported scratch
-device fails closed. Kernel qualification and exact mapped-only attribution
-remain open, and no residual-risk exception applies.
+The sampled high-water observations report logical and allocated values,
+deduplicated by device and inode, for attributable objects. The worker filter
+denies the existing Unix descriptor-transfer entry points. The bounded
+scratch and cgroup checks described below establish the independent hard
+envelope required when map_files denies metadata for a deleted inode. An
+unavailable mapping inventory or unverified scratch device still fails
+closed.
 
 The candidate schedules paired Q2 and Q6 windows within their original caps,
 shares Q7's 18-second envelope, and uses the authoritative 20-second Q9 cap.
@@ -140,14 +139,36 @@ outside the worker mount set. The reviewed interpreter base, system tree and
 loader cache are still available read-only. Independent pinning and actual
 workload equivalence remain required.
 
-A bounded per-phase tmpfs could enforce an aggregate file-data allocation
-limit alongside existing exact sampling. Its filesystem statistics cannot
-recover the logical EOF, allocated blocks or ownership of an individual
-unlinked inode retained only by a mapping. Concurrent samples of visible
-paths and filesystem counters lack a shared observation point for subtraction.
-The host-backed observer continues to reject unavailable per-inode metadata.
-Preserve the exact Q8 controlled measurements. Do not treat aggregate blocks,
-hidden-inode bounds or mapped virtual lengths as per-inode evidence.
+The Owner approved bounded qualification scratch subject to kernel,
+workload-equivalence and release verification. The implementation uses a
+48 MiB, 4,096-inode phase-private tmpfs with 2 MiB bounded trusted staging,
+12 MiB bounded protected evidence and at most 2 MiB buffered worker output.
+The guardian verifies the scratch directory descriptor supplied by the
+authenticated namespace init against its mount ID, device, private
+propagation, flags and counters before permitting the worker. The existing
+8 MiB per-file extension limit remains in force.
+
+The authentic release must designate an Owner-delegated cgroup v2 parent in
+`containment: {"version": 1, "cgroup_parent": "..."}`. The parent must
+already have the memory and pids controllers delegated, and phase leaves
+enforce 2 GiB memory, zero swap and 256 tasks. The guardian verifies
+membership and limit events before success, checks that the phase leaf
+drains after worker and launcher termination, removes it and releases the
+scratch descriptor. Qualification and independent acceptance receipts bind
+the same containment policy. Releases without that policy cannot execute.
+`scripts/p04_harness/test_delegated_limits.py` opens disposable leaves only
+under an explicitly approved writable parent and checks actual memory OOM
+and PID limit events. Perform this non-qualifying test before release.
+
+The implementation retains named, hard-linked and deleted-open exact
+observations and measures mapped-only inodes when metadata is readable. An
+access-denied mapped-only inode on the independently verified scratch device
+is reported as opaque. Exact EOF, logical bytes, allocated blocks and
+ownership of those opaque inodes are not recoverable from filesystem
+counters. Sparse logical totals may exceed physical allocation. Missing
+containment evidence, unknown membership or failed cleanup still fails
+closed. The revised contract cannot qualify until real host, workload
+comparisons, timeout and independent approval gates pass.
 
 The implementation applies internal 12-second caps to Q1 and Q8. The
 authoritative 15- and 16-second limits and single 150-second envelope are

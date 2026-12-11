@@ -62,7 +62,8 @@ def fetch(opener, row, directory):
         require(result.geturl() == url and result.status == 200 and result.headers.get("Content-Length") == str(size)
                 and result.headers.get("Content-Encoding", "identity") == "identity",
                 f"unexpected archive response: {filename}")
-        with path.open("xb") as stream:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        with os.fdopen(fd, "wb") as stream:
             try:
                 digest = hashlib.sha256()
                 left = size
@@ -101,6 +102,8 @@ def main():
             "output must be an absent leaf under an owned private directory")
     require(shutil.disk_usage(parent).free >= RESERVE + total, "insufficient transfer storage")
     output.mkdir(mode=0o700)
+    if "system.posix_acl_default" in os.listxattr(output):
+        os.removexattr(output, "system.posix_acl_default")
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
     for row in rows:
         print(json.dumps(fetch(opener, row, output), sort_keys=True), flush=True)

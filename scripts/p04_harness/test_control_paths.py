@@ -72,7 +72,7 @@ class ControlPaths(unittest.TestCase):
                               "collection_started": phase == "collection",
                               "execution_started": phase == "execution",
                               "teardown": {"init_terminated": True, "launcher_reaped": True,
-                                           "launcher_exit": -9},
+                                           "launcher_exit": -9, "cgroup_removed": True},
                               "publication": {name: {} for name in ("stdout", "stderr", "network.log")}}
             if corrupted:
                 failure.record["teardown"]["init_terminated"] = None
@@ -407,6 +407,7 @@ check("after worker filter")
         from unittest.mock import patch
         output = self.root / "authorized"
         doc = {"purpose": "configuration", "output": str(output), "code": {},
+               "containment": {"version": 1, "cgroup_parent": "/sys/fs/cgroup/authorized-test"},
                "phases": {"collection": {"discover_configuration": True}}}
         args = Namespace(output=self.root / "altered", deadline=float("inf"), release_sha256="pin")
 
@@ -419,9 +420,13 @@ check("after worker filter")
 
         now = RUNNER["time"].monotonic()
         globals_ = RUNNER["observe"].__globals__
-        with patch.dict(globals_, {"verified_module": lambda *args: None, "guardian": guardian}):
+        from types import SimpleNamespace
+        recovered = []
+        kernel = SimpleNamespace(remove_phase_group=lambda path, *_args, **_kwargs: recovered.append(path))
+        with patch.dict(globals_, {"verified_module": lambda *args: kernel, "guardian": guardian, "EVIDENCE_ROOT": None}):
             with self.assertRaisesRegex(RuntimeError, "guardian did not pass"):
                 RUNNER["observe"](args, doc)
+        self.assertEqual(recovered, [Path("/sys/fs/cgroup/authorized-test/citymind-pin-collection")])
         observed = json.loads((output / "observed-authority.json").read_bytes())
         self.assertEqual(observed["output"], str(output))
         self.assertEqual(observed["phase"], ["collection"])

@@ -6,6 +6,7 @@ from array import array
 import errno
 import fcntl
 import hashlib
+import itertools
 import json
 import os
 from pathlib import Path
@@ -32,6 +33,10 @@ MIB = 1024**2
 RESERVE = 3 * 1024**3
 AGGREGATE = 64 * MIB
 PER_FILE = 8 * MIB
+STAGING_BYTES = 2 * MIB
+EVIDENCE_BYTES = 12 * MIB
+# The remaining 2 MiB outside the 48 MiB mount is the two in-memory streams.
+EVIDENCE_ROOT = None
 INTERVAL = 0.2
 PHASE_SECONDS = {"collection": 60, "execution": 300}
 RELEASE_LIMIT = 4 * MIB
@@ -84,12 +89,13 @@ def decode(raw):
     return json.loads(raw, object_pairs_hook=unique_object, parse_constant=reject_json_constant)
 
 
-def bounded_read(path, maximum):
+def bounded_read(path, maximum, *, root_fd=None):
     path = Path(path)
-    require(path.is_absolute() and ".." not in path.parts, "input path is not absolute and canonical")
-    directory = os.open("/", os.O_DIRECTORY | os.O_CLOEXEC)
+    require(bool(path.name) and path.is_absolute() == (root_fd is None) and ".." not in path.parts,
+            "input path is not canonical for its root")
+    directory = os.open("/", os.O_DIRECTORY | os.O_CLOEXEC) if root_fd is None else os.dup(root_fd)
     try:
-        for part in path.parent.parts[1:]:
+        for part in path.parent.parts[(1 if root_fd is None else 0):]:
             child = os.open(part, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=directory)
             os.close(directory)
             directory = child
@@ -163,8 +169,17 @@ def validate_release(doc, now):
     fixture = {"phases", "qualification_receipt", "qualification_sha256", "qualification_release_sha256",
                "audit", "inventory", "dependencies_sha256", "evidence_parent_acl"}
     require(purpose in ("qualification", "configuration", "fixtures"), "unsupported release purpose")
-    require(doc.keys() == common | (qualification if purpose == "qualification" else fixture),
+    expected = common | (qualification if purpose == "qualification" else fixture)
+    require(doc.keys() in (expected, expected | {"containment"}),
             "missing or unexpected release fields")
+    if "containment" in doc:
+        policy = doc["containment"]
+        require(isinstance(policy, dict) and policy.keys() == {"version", "cgroup_parent"}
+                and type(policy["version"]) is int and policy["version"] == 1
+                and absolute_name(policy["cgroup_parent"])
+                and Path(policy["cgroup_parent"]).is_relative_to("/sys/fs/cgroup")
+                and policy["cgroup_parent"] != "/sys/fs/cgroup",
+                "invalid signed scratch containment policy")
     code = doc["code"]
     require(isinstance(code, dict) and code.keys() == CODE_NAMES and all(map(digest_pin, code.values())),
             "invalid source pin set")
@@ -290,7 +305,13 @@ def init(args, doc, baseline, kernel):
         kernel.offline(baseline.PYTHON, decode(args.parent)["net"], helper_fd)
     finally:
         os.close(helper_fd)
-    channel.send(encode({"namespaces": boundary, "scratch_mount": mount_id}))
+    scratch_fd = os.open("/tmp", os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        counters = kernel.scratch_counters(scratch_fd)
+        channel.sendmsg([encode({"namespaces": boundary, "scratch_mount": mount_id, "scratch": counters})],
+                        [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array("i", [scratch_fd]))])
+    finally:
+        os.close(scratch_fd)
     require(channel.recv(16) == b"START", "guardian lost before permit")
     kernel.prctl(4, 0)  # Prevent worker access to PID 1's control descriptors.
     argv, variables = workload(baseline, args.phase)
@@ -346,12 +367,21 @@ def process_members(init_pid, pid_namespace, deadline):
                 continue
 
 
-def regular_marker(directory, name):
+def regular_marker(directory, name, *, root_fd=None):
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
-    fd = os.open(directory, flags)
+    fd = os.open(directory, flags) if root_fd is None else os.dup(root_fd)
     try:
+        require(".." not in Path(name).parts and not Path(name).is_absolute(), "invalid relative marker path")
+        # Open intermediate directories without following worker-created links.
+        for part in Path(name).parts[:-1]:
+            try:
+                child = os.open(part, flags, dir_fd=fd)
+            except FileNotFoundError:
+                return False
+            os.close(fd)
+            fd = child
         try:
-            info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            info = os.stat(Path(name).name, dir_fd=fd, follow_symlinks=False)
         except FileNotFoundError:
             return False
         require(stat.S_ISREG(info.st_mode), "invalid marker leaf")
@@ -386,11 +416,11 @@ def deleted_mapping_keys(lines, device, deadline):
             yield fields[0], int(fields[4])
 
 
-def account_deleted_mappings(pid, device, deadline, entries, deleted, add, *, process_fd=None):
+def account_deleted_mappings(pid, device, deadline, entries, deleted, add, *, process_fd=None, opaque=None):
     if process_fd is None:
         fd = os.open(f"/proc/{pid}", os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
         try:
-            account_deleted_mappings(pid, device, deadline, entries, deleted, add, process_fd=fd)
+            account_deleted_mappings(pid, device, deadline, entries, deleted, add, process_fd=fd, opaque=opaque)
         finally:
             os.close(fd)
         return
@@ -403,6 +433,9 @@ def account_deleted_mappings(pid, device, deadline, entries, deleted, add, *, pr
                 try:
                     metadata = os.stat(f"map_files/{interval}", dir_fd=process_fd)
                 except OSError as exc:
+                    if opaque is not None and exc.errno in {errno.EPERM, errno.EACCES}:
+                        opaque.add(key)
+                        continue
                     raise RuntimeError("mapped-only deleted scratch allocation is unobservable") from exc
                 require(stat.S_ISREG(metadata.st_mode) and metadata.st_nlink == 0
                         and (metadata.st_dev, metadata.st_ino) == key,
@@ -430,6 +463,9 @@ class Storage:
         self.mapping_device_verified = False
         self.last = None
         self.last_deleted = {"inodes": 0, "logical": 0, "allocated": 0}
+        self.scratch_fd = None
+        self.verified_scratch = None
+        self.opaque_peak = 0
 
     def sample(self, *, init_pid=None, pid_namespace=None, scratch_mount=None):
         now = time.monotonic()
@@ -476,13 +512,18 @@ class Storage:
                 walk(directory)
             finally:
                 os.close(directory)
+        if self.scratch_fd is not None:
+            require(self.verified_scratch is not None, "missing bounded scratch verifier")
+            self.verified_scratch(self.scratch_fd)
+            walk(self.scratch_fd)
 
         # A regular deleted inode is attributable only to this phase's
         # verified scratch mount. PID 1 holds no worker allocations.
         deleted = set()
+        opaque = set() if self.verified_scratch is not None else None
         if init_pid is not None:
             require(pid_namespace is not None, "missing authenticated PID namespace")
-            if not self.mapping_device_verified:
+            if not self.mapping_device_verified and self.verified_scratch is None:
                 with Path("/proc/self/mountinfo").open() as mounts:
                     require_mapping_device(self.device, mounts)
                 self.mapping_device_verified = True
@@ -542,7 +583,7 @@ class Storage:
                                 os.close(task)
                         require(set(os.listdir(tasks)) == set(names), "task inventory changed during sampling")
                         account_deleted_mappings(pid, self.device, now + INTERVAL, entries, deleted, add,
-                                                 process_fd=process_fd)
+                                                 process_fd=process_fd, opaque=opaque)
                         with os.fdopen(os.open("status", read_flags, dir_fd=process_fd), "r") as status:
                             require(any(line.startswith("State:") and line.split()[1] not in {"Z", "X"}
                                         for line in status), "process leader exited during mapping observation")
@@ -559,7 +600,10 @@ class Storage:
                     os.close(process_fd)
         usage = [sum(row[index] for row in entries.values()) for index in (0, 1)]
         self.peak = [max(old, current) for old, current in zip(self.peak, usage, strict=True)]
-        require(max(usage) <= AGGREGATE, "aggregate transient storage limit")
+        require((usage[1] if self.verified_scratch is not None else max(usage)) <= AGGREGATE,
+                "aggregate transient storage limit")
+        if opaque is not None:
+            self.opaque_peak = max(self.opaque_peak, len(opaque - deleted))
         free = min(shutil.disk_usage(path).free for path in (REPO, self.state, self.output))
         self.minimum_free = free if self.minimum_free is None else min(free, self.minimum_free)
         require(free >= RESERVE, "filesystem reserve breached")
@@ -570,18 +614,34 @@ class Storage:
 
     def results(self):
         return {"logical_peak": self.peak[0], "allocated_peak": self.peak[1],
-                "minimum_free": self.minimum_free, "max_sampling_gap": self.max_gap}
+                "minimum_free": self.minimum_free, "max_sampling_gap": self.max_gap,
+                "opaque_mapped_inode_peak": self.opaque_peak}
 
 
-def received_identity(channel):
-    data, messages, flags, _ = channel.recvmsg(8192, socket.CMSG_SPACE(12))
-    require(data and not flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC)
-            and len(messages) == 1 and messages[0][:2] == (socket.SOL_SOCKET, socket.SCM_CREDENTIALS),
-            "missing kernel namespace-init credentials")
-    creds = array("i")
-    creds.frombytes(messages[0][2])
-    require(len(creds) == 3 and tuple(creds[1:]) == (1000, 1000), "unexpected init credentials")
-    return creds[0], decode(data)
+def received_identity(channel, *, expect_scratch):
+    data, messages, flags, _ = channel.recvmsg(
+        8192, socket.CMSG_SPACE(12) + socket.CMSG_SPACE(4), socket.MSG_CMSG_CLOEXEC)
+    handles = []
+    credentials = []
+    try:
+        for level, kind, payload in messages:
+            values = array("i")
+            values.frombytes(payload)
+            if (level, kind) == (socket.SOL_SOCKET, socket.SCM_RIGHTS):
+                handles.extend(values)
+            elif (level, kind) == (socket.SOL_SOCKET, socket.SCM_CREDENTIALS):
+                credentials.append(values)
+        require(data and not flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC)
+                and len(credentials) == 1 and len(handles) == int(expect_scratch)
+                and len(messages) == 1 + int(expect_scratch),
+                "missing or unexpected namespace credentials and scratch handle")
+        creds, = credentials
+        require(len(creds) == 3 and tuple(creds[1:]) == (1000, 1000), "unexpected init credentials")
+        decoded = decode(data)
+        return creds[0], decoded, handles.pop() if handles else None
+    finally:
+        for fd in handles:
+            os.close(fd)
 
 
 def pidfd_dead(fd):
@@ -593,8 +653,27 @@ def pidfd_dead(fd):
     return any(mask & select.POLLIN for _, mask in events)
 
 
+def trusted_storage_bytes(root):
+    logical = allocated = 0
+    count = 0
+    for path in itertools.chain((root,), root.rglob("*")):
+        info = path.lstat()
+        count += 1
+        require(count <= 512 and (stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode)
+                                 or stat.S_ISREG(info.st_mode)), "invalid trusted storage inventory")
+        logical += info.st_size
+        allocated += info.st_blocks * 512
+    return max(logical, allocated)
+
+
 def publish(path, raw):
     require(len(raw) <= PER_FILE, "output artifact is too large")
+    if EVIDENCE_ROOT is not None:
+        require(path.is_relative_to(EVIDENCE_ROOT) and path.parent.resolve(strict=True) == path.parent,
+                "publication outside the bound evidence directory")
+        block = os.statvfs(EVIDENCE_ROOT).f_frsize
+        require(block > 0 and trusted_storage_bytes(EVIDENCE_ROOT) + ((len(raw) + block - 1) // block + 1) * block
+                <= EVIDENCE_BYTES, "protected evidence storage limit")
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
     directory = os.open(path.parent, flags)
     stage = f".{path.name}.{os.urandom(16).hex()}.pending"
@@ -613,13 +692,16 @@ def publish(path, raw):
         require((st.st_dev, st.st_ino) == (info.st_dev, info.st_ino)
                 and stat.S_IMODE(info.st_mode) == 0o600 and content == raw,
                 "published artifact identity mismatch")
+        if EVIDENCE_ROOT is not None:
+            require(trusted_storage_bytes(EVIDENCE_ROOT) <= EVIDENCE_BYTES,
+                    "protected evidence storage limit exceeded at publication")
         return {"name": path.name, "sha256": sha(content), "device": info.st_dev, "inode": info.st_ino}
     finally:
         os.close(directory)
 
 
-def ledger(path, approved, phase, order):
-    raw, _ = bounded_read(path, MIB)
+def ledger(path, approved, phase, order, *, root_fd=None):
+    raw, _ = bounded_read(path, MIB, root_fd=root_fd)
     outcome = decode(raw)
     observed = outcome["order"]
     require(len(observed) == len(set(observed)) == len(approved["inventory"])
@@ -695,7 +777,8 @@ def private_scratch_root(prefix):
 
 
 def capture_network_evidence(scratch):
-    raw, _ = bounded_read(scratch / "network.log", MIB)
+    raw, _ = (bounded_read("network.log", MIB, root_fd=scratch) if isinstance(scratch, int)
+              else bounded_read(scratch / "network.log", MIB))
     require(raw, "offline preflight evidence is empty")
     return raw
 
@@ -788,7 +871,26 @@ def receive_death_probe(channel):
         raise
 
 
+def group_name(args, phase):
+    return f"citymind-{args.release_sha256[:24]}-{phase}"
+
+
 def run_phase(args, doc, baseline, kernel, phase, scratch_root, output, storage, order, case=None, arm=None, synthetic_configuration=None):
+    parent = Path(doc["containment"]["cgroup_parent"])
+    group = kernel.PhaseGroup(parent, group_name(args, case or phase))
+    try:
+        return run_bounded_phase(args, doc, baseline, kernel, phase, scratch_root, output,
+                                 storage, order, group, case, arm, synthetic_configuration)
+    finally:
+        if storage.scratch_fd is not None:
+            os.close(storage.scratch_fd)
+            storage.scratch_fd = storage.verified_scratch = None
+        if not group.closed:
+            group.close(args.deadline, recover=True)
+
+
+def run_bounded_phase(args, doc, baseline, kernel, phase, scratch_root, output, storage, order,
+                      group, case, arm, synthetic_configuration):
     start = time.monotonic()
     case_seconds = 4 if case in {"Q3", "Q4", "Q4-collection"} else 20 if case == "Q9" else 12
     deadline = min(start + (case_seconds if case else PHASE_SECONDS[phase]), args.deadline - 3)
@@ -840,6 +942,7 @@ def run_phase(args, doc, baseline, kernel, phase, scratch_root, output, storage,
         (probe_directory / "sentinel").write_bytes(b"CityMind disposable sentinel")
         probe_identity = baseline.identity((probe_directory / "sentinel").lstat())
     control_identity = baseline.identity(control.lstat())
+    require(trusted_storage_bytes(scratch_root) <= STAGING_BYTES, "trusted phase staging limit")
     parent = kernel.namespace_identifiers()
     stdout = bytearray()
     stderr = bytearray()
@@ -865,7 +968,7 @@ def run_phase(args, doc, baseline, kernel, phase, scratch_root, output, storage,
             argv.extend(("--probe-directory", str(probe_directory)))
         launcher = subprocess.Popen(argv, env=BOOT_ENV, cwd="/", stdin=subprocess.DEVNULL,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                    pass_fds=(child.fileno(), args.runner_fd))
+                                    pass_fds=(child.fileno(), args.runner_fd), preexec_fn=group.attach)
         child.close()
         try:
             streams.register(guardian, selectors.EVENT_READ, "control")
@@ -878,16 +981,17 @@ def run_phase(args, doc, baseline, kernel, phase, scratch_root, output, storage,
                 now = time.monotonic()
                 require_phase_active(now, deadline, phase)
                 if case and init_pid is not None:
-                    if case == "Q8" and regular_marker(scratch, "deleted-open"):
+                    if (case == "Q8" and observed_deleted_open is None
+                            and regular_marker(scratch, "deleted-open", root_fd=storage.scratch_fd)):
                         deleted = storage.sample(init_pid=init_pid, pid_namespace=pid_namespace, scratch_mount=scratch_mount)
                         if deleted:
-                            expected = decode(bounded_read(scratch / "deleted-open", 256)[0])
+                            expected = decode(bounded_read("deleted-open", 256, root_fd=storage.scratch_fd)[0])
                             require(expected.keys() == {"logical", "allocated"}
                                     and expected["logical"] == MIB
                                     and storage.last_deleted == {"inodes": 1, **expected},
                                     "deleted scratch allocation was double counted or undercounted")
                             observed_deleted_open = storage.last_deleted.copy()
-                    if regular_marker(scratch, "descendant-ready") and not descendants:
+                    if regular_marker(scratch, "descendant-ready", root_fd=storage.scratch_fd) and not descendants:
                         for member in process_members(init_pid, pid_namespace, now + INTERVAL):
                             if member != init_pid:
                                 try:
@@ -913,6 +1017,9 @@ def run_phase(args, doc, baseline, kernel, phase, scratch_root, output, storage,
                             arm_death_probe(arm, launcher, init_pid, init_fd, descendants, permitted)
                 if now >= next_sample:
                     require(now - next_sample < INTERVAL, "missed storage sampling observation")
+                    group.observe()
+                    if init_pid is not None:
+                        group.verify_members(launcher.pid, init_pid, pid_namespace)
                     storage.sample(init_pid=init_pid, pid_namespace=pid_namespace, scratch_mount=scratch_mount)
                     next_sample += INTERVAL
                 for event, _ in streams.select(max(0, min(deadline, next_sample) - time.monotonic())):
@@ -923,9 +1030,11 @@ def run_phase(args, doc, baseline, kernel, phase, scratch_root, output, storage,
                         if not guardian.recv(1, socket.MSG_PEEK):
                             streams.unregister(guardian)
                             continue
-                        pid, value = received_identity(guardian)
+                        pid, value, received_fd = received_identity(guardian, expect_scratch=init_pid is None)
                         if init_pid is None:
-                            require(value.keys() == {"namespaces", "scratch_mount"}, "invalid init handshake")
+                            storage.scratch_fd = received_fd
+                            require(value.keys() == {"namespaces", "scratch_mount", "scratch"}
+                                    and type(value["scratch_mount"]) is int, "invalid init handshake")
                             opened = os.pidfd_open(pid)
                             init_fd = opened
                             proc = kernel.status(f"/proc/{pid}/status")
@@ -942,10 +1051,16 @@ def run_phase(args, doc, baseline, kernel, phase, scratch_root, output, storage,
                             require(os.readlink(f"/proc/self/fd/{pid_namespace_fd}") == pid_namespace
                                     and not pidfd_dead(init_fd), "namespace identity changed before pinning")
                             init_pid = pid
+                            with Path(f"/proc/{pid}/mountinfo").open() as mounts:
+                                observed_scratch = kernel.verify_scratch(received_fd, mounts, scratch_mount)
+                            require(observed_scratch == value["scratch"], "scratch filesystem changed before permit")
+                            group.observe((launcher.pid, init_pid))
+                            storage.device = os.fstat(received_fd).st_dev
+                            storage.verified_scratch = kernel.scratch_counters
                             storage.sample(init_pid=init_pid, pid_namespace=pid_namespace, scratch_mount=scratch_mount)
                             require(time.monotonic() < deadline and not pidfd_dead(init_fd),
                                     "init unavailable before permit")
-                            network = capture_network_evidence(scratch)
+                            network = capture_network_evidence(received_fd)
                             if case in {"Q7-guard-before", "Q7-observer-before"}:
                                 arm_death_probe(arm, launcher, init_pid, init_fd, descendants, permitted)
                             else:
@@ -970,6 +1085,7 @@ def run_phase(args, doc, baseline, kernel, phase, scratch_root, output, storage,
             require(init_fd is not None and pidfd_dead(init_fd), "namespace teardown unverified")
             require_phase_active(time.monotonic(), deadline, phase)
             require(all(pidfd_dead(fd) for fd in descendants.values()), "namespace descendant survived teardown")
+            events = group.observe()
         except Exception as exc:
             failure = exc if isinstance(exc, PhaseFailure) else PhaseFailure("PHASE_ERROR")
             if failure is not exc:
@@ -980,6 +1096,11 @@ def run_phase(args, doc, baseline, kernel, phase, scratch_root, output, storage,
             publication = {}
             try:
                 teardown = teardown_phase(launcher, init_fd, descendants, args.deadline)
+                teardown["resource_events"] = group.observe(require_success=False)
+                group.close(min(args.deadline, time.monotonic() + 1))
+                teardown["cgroup_removed"] = True
+                if teardown["resource_events"] != group.initial:
+                    failure = PhaseFailure("RESOURCE_LIMIT")
             except Exception:
                 failure = failure or PhaseFailure("TEARDOWN_ERROR")
             finally:
@@ -1006,7 +1127,8 @@ def run_phase(args, doc, baseline, kernel, phase, scratch_root, output, storage,
                 if case in {"Q3", "Q4"}:
                     for phase_name in PHASE_SECONDS:
                         try:
-                            observed = regular_marker(private_state, f"{phase_name}-started")
+                            observed = regular_marker(scratch, f"{STATE.name}/{phase_name}-started",
+                                                      root_fd=storage.scratch_fd) if storage.scratch_fd is not None else None
                         except (OSError, RuntimeError):
                             observed = None
                         failure.record[f"{phase_name}_started"] = observed
@@ -1031,6 +1153,8 @@ def run_phase(args, doc, baseline, kernel, phase, scratch_root, output, storage,
                     "synthetic failure case appeared successful")
         if case == "Q8":
             require(observed_deleted_open, "deleted-open synthetic allocation was not sampled")
+            payload, _ = bounded_read("bounded-scratch-passed", 64, root_fd=storage.scratch_fd)
+            require(payload == b"blocks,inodes,mapped-only\n", "kernel scratch pressure evidence is missing")
         if case in {"Q2-pass", "Q2-fail", "Q5"}:
             require(descendants, "synthetic descendants were not observed before teardown")
         require(network is not None, "missing pre-permit network evidence")
@@ -1040,16 +1164,18 @@ def run_phase(args, doc, baseline, kernel, phase, scratch_root, output, storage,
                 "cause": caused_death, "descendants_observed": len(descendants), "boundary": ready,
                 "deleted_open_sample": observed_deleted_open,
                 "start": start, "phase_deadline": phase_deadline, "finish": time.monotonic(),
-                "storage": storage.results()}
+                  "storage": storage.results(), "resource_events": events, "cgroup_removed": True}
         if case == "Q4-collection":
-            raw, observed = ledger(private_state / "ledger.json", content, phase, order)
+            raw, observed = ledger(Path(STATE.name) / "ledger.json", content, phase, order,
+                                   root_fd=storage.scratch_fd)
             report["order"] = observed
             report["configuration"] = decode(raw)["configuration"]
             report["ledger"] = publish(output / f"{case}.ledger.json", raw)
         return report
     require(launcher_status == 0 and terminal == {"pytest_exit": 0},
             f"{phase} did not exit cleanly (launcher={launcher_status}, init={terminal})")
-    raw, observed = ledger(private_state / "ledger.json", content, phase, order)
+    raw, observed = ledger(Path(STATE.name) / "ledger.json", content, phase, order,
+                           root_fd=storage.scratch_fd)
     artifacts = [publish(output / f"{phase}.ledger.json", raw)]
     require(network is not None, "missing pre-permit network evidence")
     artifacts.append(publish(output / f"{phase}.network.log", network))
@@ -1065,7 +1191,8 @@ def run_phase(args, doc, baseline, kernel, phase, scratch_root, output, storage,
                       "argv": command, "cwd": str(STATE / "work"), "environment": env,
                       "boundary": ready, "init_pid": init_pid, "launcher_exit": launcher_status,
                       "teardown": "init pidfd readable and launcher reaped",
-                      "pytest_exit": terminal["pytest_exit"], "artifacts": artifacts}
+                      "pytest_exit": terminal["pytest_exit"], "artifacts": artifacts,
+                      "resource_events": events, "cgroup_removed": True}
 
 
 def integrity(doc, deadline, baseline):
@@ -1099,6 +1226,7 @@ def verify_qualification(doc):
     qualified = decode(qualification)
     require(type(qualified.get("schema")) is int and qualified["schema"] == 2
             and qualified.get("execution") == doc["execution"]
+            and qualified.get("containment") == doc.get("containment")
             and qualified.get("checkout") == doc["checkout"]
             and qualified.get("qualification_release_sha256") == doc["qualification_release_sha256"]
             and qualified["code"] == doc["code"] and qualified["result"] == "PASS"
@@ -1117,6 +1245,7 @@ def verify_qualification(doc):
     require(sha(data) == qualified["observations_sha256"]
             and type(observed.get("schema")) is int and observed["schema"] == 2
             and observed.get("execution") == doc["execution"]
+            and observed.get("containment") == doc.get("containment")
             and observed.get("checkout") == doc["checkout"]
             and observed.get("qualification_release_sha256") == doc["qualification_release_sha256"]
             and observed["code"] == doc["code"] and observed["status"] == "Q1_TO_Q9_OBSERVATIONS"
@@ -1268,12 +1397,14 @@ def observer_failure_phase(output, phases):
 
 
 def observe(args, doc):
+    global EVIDENCE_ROOT
     expected_phases = release_phases(doc)
     expected_state = "CONFIGURATION_CANDIDATE" if doc["purpose"] == "configuration" else "PROVISIONAL"
     start = getattr(args, "started", time.monotonic())
     deadline = start + 600
     args.output = Path(doc["output"])
     create_private_output(args.output)
+    EVIDENCE_ROOT = args.output
     listening, heartbeat = os.pipe2(os.O_CLOEXEC)
     args.fd = listening
     args.deadline = deadline
@@ -1317,6 +1448,13 @@ def observe(args, doc):
                 except (OSError, TimeoutError):
                     classification = "GUARDIAN_REAP_UNVERIFIED"
                 pid = None
+        kernel = verified_module("containment", doc["code"])
+        parent = Path(doc["containment"]["cgroup_parent"])
+        try:
+            for phase in expected_phases:
+                kernel.remove_phase_group(parent / group_name(args, phase), deadline, recover=True)
+        except (OSError, RuntimeError):
+            classification = "CGROUP_CLEANUP_UNVERIFIED"
         try:
             phase_failure = observer_failure_phase(args.output, expected_phases)
         except (OSError, ValueError, RuntimeError):
@@ -1396,10 +1534,13 @@ def qualification_death(args, doc, baseline, kernel, state, output, case, end):
             # The qualification controller adopts the orphan launcher.
             launcher_exit = reap_launcher(handles[1], end)
             require(launcher_exit != 0, "orphan launcher unexpectedly succeeded")
+            group_path = Path(doc["containment"]["cgroup_parent"]) / group_name(args, case)
+            kernel.remove_phase_group(group_path, end, recover=True)
             record = {"phase": "execution", "classification": "GUARDIAN_KILLED",
                       "startup_permitted": permitted, "cleanup": "retained", "publication": None,
                       "teardown": {"init_terminated": True, "launcher_reaped": True,
                                    "launcher_exit": launcher_exit,
+                                   "cgroup_removed": True,
                                    "descendants_terminated": True if permitted else None}}
         evidence = publish_observer_failure(observation, args.release_sha256,
                                             record["classification"], guardian_wait, record)
@@ -1421,11 +1562,14 @@ def qualification_death(args, doc, baseline, kernel, state, output, case, end):
             os.close(fd)
         if victim is not None:
             stop_control(victim, args.deadline)
+        group_path = Path(doc["containment"]["cgroup_parent"]) / group_name(args, case)
+        kernel.remove_phase_group(group_path, args.deadline, recover=True)
 
 
 def verified_abort(record):
     teardown = record["teardown"]
     return (teardown.get("init_terminated") is True and teardown.get("launcher_reaped") is True
+            and teardown.get("cgroup_removed") is True
             and type(teardown.get("launcher_exit")) is int and teardown["launcher_exit"] != 0
             and teardown.get("descendants_terminated") is not False
             and set(record["publication"] or {}) == {"stdout", "stderr", "network.log"}
@@ -1469,6 +1613,7 @@ def qualification_deadline(args, doc, baseline, kernel, state, output, case):
 
 
 def qualify(args, doc, baseline):
+    global EVIDENCE_ROOT
     require(doc["purpose"] == "qualification" and doc["qualification_seconds"] == 150
             and os.getuid() == os.getgid() == 1000, "Owner synthetic qualification release required")
     start = args.started
@@ -1484,6 +1629,7 @@ def qualify(args, doc, baseline):
     prior.executable_snapshot()
     require(time.monotonic() < args.deadline - 3, "qualification pre-dispatch deadline exceeded")
     create_private_output(output)
+    EVIDENCE_ROOT = output
     state = private_scratch_root("citymind-p04-c2-qualification.")
     owned = state.stat()
     kernel.prctl(36, 1)  # Reap a launcher orphaned by intentional guardian death.
@@ -1520,6 +1666,7 @@ def qualify(args, doc, baseline):
         secure_cleanup(state, (owned.st_dev, owned.st_ino))
         publish(output / "qualification-observations.json", encode({
             "schema": 2, "code": doc["code"], "execution": execution, "checkout": doc["checkout"],
+            "containment": doc["containment"],
             "qualification_release_sha256": args.release_sha256, "cases": cases,
             "status": "Q1_TO_Q9_OBSERVATIONS",
             "start": start, "deadline": args.deadline, "published": time.monotonic(),
@@ -1556,12 +1703,18 @@ def main():
             # The outer guardian already authenticated this release before
             # launching init. The inner read uses mapped uid 0.
         doc = release(args.release, args.release_sha256)
+        require("containment" in doc, "missing authorized bounded scratch containment")
         expected_purpose = {"observe": {"configuration", "fixtures"}, "qualify": {"qualification"}}
         if args.action == "init":
             baseline, kernel = boot(doc["code"])
             return init(args, doc, baseline, kernel)
         require(doc["purpose"] in expected_purpose[args.action] and os.getuid() == os.getgid() == 1000,
                 "release purpose or Owner identity does not authorize dispatch")
+        parent = Path(doc["containment"]["cgroup_parent"])
+        require(parent.resolve(strict=True) == parent and parent.stat().st_uid == os.getuid()
+                and not parent.stat().st_mode & 0o022 and os.access(parent, os.W_OK)
+                and {"memory", "pids"} <= set((parent / "cgroup.subtree_control").read_text().split()),
+                "approved writable cgroup v2 delegation is unavailable")
         args.started = started
         runner = globals().get("OWNER_RUNNER_BYTES")
         require(isinstance(runner, bytes) and sha(runner) == doc["code"]["runner.py"],

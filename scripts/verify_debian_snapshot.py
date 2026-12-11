@@ -80,7 +80,7 @@ def authorize_release(release, suite, reference):
     require(scalar(fields, "Origin") == "Debian" and scalar(fields, "Suite") == suite
             and scalar(fields, "Codename") == CODE_NAME
             and "amd64" in scalar(fields, "Architectures").split()
-            and "main" in scalar(fields, "Components").split(),
+            and {"main", "updates/main"}.intersection(scalar(fields, "Components").split()),
             "Debian Release does not match the authorized suite/component/architecture")
     date = parsedate_to_datetime(scalar(fields, "Date"))
     expires = parsedate_to_datetime(scalar(fields, "Valid-Until"))
@@ -108,18 +108,30 @@ def signature(keyring, signed, fingerprint, reference):
         result = subprocess.run(
             ["/usr/bin/gpgv", "--homedir", str(scratch), "--keyring", str(key),
              "--status-fd", "1", "--output", str(body), str(message)],
-            capture_output=True, check=True, timeout=15, env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"},
+            capture_output=True, check=False, timeout=15, env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"},
         )
-        signatures = [
-            line.split() for line in result.stdout.decode("ascii").splitlines()
-            if line.startswith("[GNUPG:] VALIDSIG ")
-        ]
+        rows = [line.split() for line in result.stdout.decode("utf-8").splitlines()]
+        require(all(len(row) >= 2 and row[0] == "[GNUPG:]" for row in rows), "malformed gpgv status")
+        signatures = [row for row in rows if row[1] == "VALIDSIG"]
         matching = [row for row in signatures if row[2] == fingerprint]
         require(len(matching) == 1, "approved Debian signing key did not sign exactly once")
-        signed = matching[0]
-        require(len(signed) >= 11 and signed[9] in {"8", "9", "10"},
+        signature_row = matching[0]
+        require(len(signature_row) >= 11 and signature_row[9] in {"8", "9", "10"},
                 "Debian signature requires SHA-256, SHA-384 or SHA-512")
-        signed_at = datetime.fromtimestamp(int(signed[4]), timezone.utc)
+        # Snapshot releases can have several signatures. An unrelated issuer
+        # with no trusted key cannot disqualify an independently pinned valid
+        # signature. Reject every other gpgv failure, including a bad signature.
+        bad = {"BADSIG", "EXPSIG", "EXPKEYSIG", "REVKEYSIG", "NODATA", "FAILURE", "ERROR", "BADARMOR"}
+        missing = {row[2] for row in rows if row[1] == "NO_PUBKEY"}
+        errors = [row for row in rows if row[1] == "ERRSIG"]
+        require(not any(row[1] in bad for row in rows)
+                and (result.returncode == 0 and not errors and not missing
+                     or result.returncode == 2 and bool(missing)
+                     and {row[2] for row in errors} == missing
+                     and all(len(row) >= 8 and row[7] == "9" for row in errors)
+                     and fingerprint[-16:] not in missing),
+                "Debian signature verification failed")
+        signed_at = datetime.fromtimestamp(int(signature_row[4]), timezone.utc)
         require(signed_at <= reference, "Debian signature is newer than the approved reference")
         return body.read_bytes(), signed_at
 

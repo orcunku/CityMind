@@ -355,9 +355,13 @@ Acceptance additionally compares the live all-status dpkg inventory from
 each image ID against the closure receipt and the pinned target versions.
 Capture the enclosing command, streams and exit in the evidence ledger.
 When authorized, run
-`bash scripts/ci_verified_image_scan.sh --acceptance "$build_evidence"`
+`bash scripts/ci_verified_image_scan.sh --acceptance "$build_evidence" "$trivy" "$trivy_pin" "$db_directory" "$db_pin" "$db_metadata_pin"`
 to capture final OCI identity, image-wide SBOMs and strict vulnerability
-scan results. The separate dependency audit uses the exact locked profiles.
+scan results. The scanner executable and Trivy DB extracted from the approved
+digest-addressed layer must be staged and pinned before invocation. Capture
+database freshness and its manifest and layer identity with the result. The
+acceptance command uses no online DB or tool acquisition. The separate
+dependency audit uses the exact locked profiles.
 
 CI uses `--baseline` without Debian archives for diagnostic builds from the
 historical base. Its tags, evidence mode, artifact and scan invocation are

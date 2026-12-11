@@ -1,6 +1,7 @@
 """Finite stand-ins for qualifying the C2 launcher without importing CityMind."""
 
 import errno
+import mmap
 import json
 import os
 from pathlib import Path
@@ -98,6 +99,62 @@ def sample_files():
             raise RuntimeError("regular-file cap failed")
 
 
+def scratch_pressure():
+    """Run real kernel storage pressure exclusively inside the Q8 mount."""
+    root = Path("/tmp")
+    probe = root / "bounded-pressure"
+    probe.mkdir()
+    before = os.statvfs(root)
+    check(before.f_blocks * before.f_frsize == 48 * 1024**2 and before.f_files == 4096,
+          "bounded scratch limits are absent")
+    mapped = probe / "sparse"
+    with mapped.open("w+b") as stream:
+        stream.truncate(8 * 1024**2)
+        with mmap.mmap(stream.fileno(), before.f_frsize) as view:
+            mapped.unlink()
+            stream.close()
+            view[0] = 97
+            check(view[0] == 97, "deleted shared scratch mapping lost data")
+            time.sleep(0.25)
+    names = []
+    try:
+        for index in range(before.f_files + 1):
+            item = probe / f"inode-{index}"
+            try:
+                item.touch(exist_ok=False)
+            except OSError as exc:
+                check(exc.errno == errno.ENOSPC and os.statvfs(root).f_ffree == 0,
+                      "scratch inode refusal lacked kernel limit evidence")
+                break
+            names.append(item)
+        else:
+            raise RuntimeError("scratch inode ceiling was not enforced")
+    finally:
+        for item in names:
+            item.unlink()
+    # O_TMPFILE exercises allocated bytes on inodes without directory entries.
+    handles = []
+    try:
+        for _ in range(8):
+            fd = os.open(probe, os.O_TMPFILE | os.O_RDWR | os.O_CLOEXEC, 0o600)
+            handles.append(fd)
+            try:
+                os.posix_fallocate(fd, 0, 8 * 1024**2)
+            except OSError as exc:
+                check(exc.errno == errno.ENOSPC, "scratch allocation failed for an unexpected reason")
+                break
+        else:
+            raise RuntimeError("scratch block ceiling was not enforced")
+    finally:
+        for fd in handles:
+            os.close(fd)
+    probe.rmdir()
+    after = os.statvfs(root)
+    check(after.f_bfree == before.f_bfree and after.f_ffree == before.f_ffree + 1,
+          "temporary scratch blocks or inodes did not reconcile")
+    (root / "bounded-scratch-passed").write_text("blocks,inodes,mapped-only\n", encoding="ascii")
+
+
 def main():
     case = json.loads(Path("/phase-control.json").read_bytes())["synthetic"]
     test_boundary()
@@ -121,6 +178,7 @@ def main():
         time.sleep(0.5)  # Give the guardian an observation before PID 1 triggers teardown.
     if case == "Q8":
         sample_files()
+        scratch_pressure()
     return 7 if case == "Q2-fail" else 0
 
 

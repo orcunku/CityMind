@@ -5,8 +5,10 @@ import errno
 import os
 from pathlib import Path
 import resource
+import shutil
 import stat
 import subprocess
+import time
 
 LIBC = ctypes.CDLL(None, use_errno=True)
 MS_RDONLY = 1
@@ -19,6 +21,11 @@ MS_REC = 16384
 MS_PRIVATE = 1 << 18
 MNT_DETACH = 2
 LIMIT = 8 * 1024**2
+SCRATCH_BYTES = 48 * 1024**2
+SCRATCH_INODES = 4096
+MEMORY_BYTES = 2 * 1024**3
+PIDS = 256
+CGROUP_ROOT = Path("/sys/fs/cgroup")
 ENV = {"PATH": "/usr/bin:/bin", "LC_ALL": "C"}
 
 
@@ -61,6 +68,110 @@ def namespace_identifiers(pid="self"):
 def mount_source_identity(path):
     info = path.stat(follow_symlinks=False)
     return (info.st_dev, info.st_ino, info.st_mode)
+
+
+def scratch_counters(fd):
+    info = os.fstat(fd)
+    counters = os.fstatvfs(fd)
+    require(stat.S_ISDIR(info.st_mode) and counters.f_frsize > 0
+            and counters.f_blocks * counters.f_frsize == SCRATCH_BYTES
+            and counters.f_files == SCRATCH_INODES
+            and 0 <= counters.f_bavail <= counters.f_bfree <= counters.f_blocks
+            and 0 <= counters.f_ffree <= SCRATCH_INODES, "bounded scratch counters differ from policy")
+    return {"bytes": (counters.f_blocks - counters.f_bfree) * counters.f_frsize,
+            "inodes": SCRATCH_INODES - counters.f_ffree}
+
+
+def verify_scratch(fd, mounts, mount_id):
+    info = os.fstat(fd)
+    device = f"{os.major(info.st_dev)}:{os.minor(info.st_dev)}"
+    [line] = [row for row in mounts if row.split()[0] == str(mount_id)]
+    before, _, after = line.partition(" - ")
+    fields = before.split()
+    kind, _, _ = after.split()
+    require(kind == "tmpfs" and len(fields) == 6 and fields[2:5] == [device, "/", "/tmp"]
+            and {"rw", "nodev", "nosuid", "noexec"} <= set(fields[5].split(",")),
+            "unverified bounded scratch mount identity or propagation")
+    return scratch_counters(fd)
+
+
+class PhaseGroup:
+    """Own one leaf below the run's approved, predelegated cgroup parent."""
+
+    def __init__(self, parent, name):
+        require(parent.is_relative_to(CGROUP_ROOT) and parent != CGROUP_ROOT
+                and parent.resolve(strict=True) == parent and parent.stat().st_uid == os.getuid()
+                and not parent.stat().st_mode & 0o022, "invalid delegated cgroup parent")
+        require({"memory", "pids"} <= set((parent / "cgroup.subtree_control").read_text().split()),
+                "memory and pids are not delegated")
+        self.path = parent / name
+        self.path.mkdir()
+        self.closed = False
+        try:
+            for entry, value in self.limits().items():
+                (self.path / entry).write_text(value, encoding="ascii")
+            self.initial = self.events()
+            require(self.initial == {"memory.max": 0, "memory.oom": 0, "memory.oom_kill": 0, "pids.max": 0},
+                    "new phase cgroup has unexpected limit history")
+        except BaseException:
+            self.path.rmdir()
+            raise
+
+    @staticmethod
+    def limits():
+        return {"memory.max": str(MEMORY_BYTES), "memory.swap.max": "0", "pids.max": str(PIDS)}
+
+    def attach(self):
+        (self.path / "cgroup.procs").write_text(str(os.getpid()), encoding="ascii")
+
+    def events(self):
+        result = {}
+        for controller, selected in (("memory", ("max", "oom", "oom_kill")), ("pids", ("max",))):
+            events = dict(row.split() for row in (self.path / f"{controller}.events").read_text().splitlines())
+            for key in selected:
+                result[f"{controller}.{key}"] = int(events[key])
+        return result
+
+    def observe(self, members=(), *, require_success=True):
+        require(all((self.path / entry).read_text().strip() == value
+                    for entry, value in self.limits().items()), "phase cgroup limits changed")
+        if members:
+            # The verified launcher and stopped-at-permit namespace PID 1
+            # must both belong to the same leaf before the worker can start.
+            actual = {int(value) for value in (self.path / "cgroup.procs").read_text().split()}
+            require(actual == set(members), "phase cgroup membership was not established")
+        events = self.events()
+        if require_success:
+            require(events == self.initial, f"phase cgroup resource limit hit: {events}")
+        return events
+
+    def verify_members(self, launcher, init, pid_namespace):
+        procs = self.path / "cgroup.procs"
+        for pid in set(procs.read_text().split()) - {str(launcher), str(init)}:
+            try:
+                require(os.readlink(f"/proc/{pid}/ns/pid") == pid_namespace,
+                        "phase cgroup contains a foreign process")
+            except FileNotFoundError:
+                require(pid not in procs.read_text().split(), "phase cgroup member cannot be identified")
+
+    def close(self, deadline, *, recover=False):
+        require(not self.closed, "phase cgroup was already closed")
+        remove_phase_group(self.path, deadline, recover=recover)
+        self.closed = True
+
+
+def remove_phase_group(path, deadline, *, recover=False):
+    try:
+        populated = lambda: dict(row.split() for row in (path / "cgroup.events").read_text().splitlines())["populated"]
+        while populated() != "0":
+            require(time.monotonic() < deadline, "phase cgroup failed to drain")
+            if recover:
+                (path / "cgroup.kill").write_text("1", encoding="ascii")
+            time.sleep(0.01)
+        path.rmdir()
+    except FileNotFoundError:
+        require(recover and not path.exists(), "phase cgroup disappeared before verified cleanup")
+    require(not path.exists(), "phase cgroup was not removed")
 
 
 def prepare_root(root, scratch, sources, parent_namespaces, audit, control, *, probe_directory=None):
@@ -115,7 +226,9 @@ def prepare_root(root, scratch, sources, parent_namespaces, audit, control, *, p
     mount("proc", root / "proc", "proc", readonly | MS_NOSUID | MS_NOEXEC, "subset=pid")
     expected["/proc"] = {"ro", "nosuid", "nodev", "noexec"}
     (root / "tmp").mkdir()
-    bind(scratch, root / "tmp", MS_NODEV | MS_NOEXEC)
+    mount("tmpfs", root / "tmp", "tmpfs", MS_NOSUID | MS_NODEV | MS_NOEXEC,
+          f"size={SCRATCH_BYTES},nr_inodes={SCRATCH_INODES},mode=0700")
+    shutil.copytree(scratch, root / "tmp", symlinks=True, dirs_exist_ok=True)
     expected["/tmp"] = {"rw", "nosuid", "nodev", "noexec"}
 
     # pivot_root uses the new root as the old-root mountpoint. Detach the
