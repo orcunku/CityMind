@@ -70,3 +70,17 @@ def test_acceptance_checks_live_all_status_inventory(fault):
             VERIFY["verify_inventory"](policy, receipt, actual)
     else:
         VERIFY["verify_inventory"](policy, receipt, actual)
+
+
+def test_database_update_window():
+    from datetime import datetime
+
+    verify = runpy.run_path(str(ROOT / "scripts/verify_trivy_freshness.py"))["verify"]
+    metadata = {"Version": 2, "UpdatedAt": "2026-12-11T19:00:00Z", "NextUpdate": "2026-12-12T19:00:00Z"}
+    start = datetime.fromisoformat(metadata["UpdatedAt"])
+    verify(metadata, start)
+    for now in (start.replace(day=10), datetime.fromisoformat(metadata["NextUpdate"])):
+        with pytest.raises(ValueError):
+            verify(metadata, now)
+    with pytest.raises(ValueError):
+        verify(dict(metadata, Version=1), start)

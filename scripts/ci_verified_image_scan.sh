@@ -34,6 +34,7 @@ if [[ $mode == acceptance ]]; then
     verify_pin "$trivy" "$4"
     verify_pin "$db/trivy.db" "$6"
     verify_pin "$db/metadata.json" "$7"
+    python3 -ISB "$repository/scripts/verify_trivy_freshness.py" "$db/metadata.json"
     db_mount=(--mount "type=bind,src=$db,dst=/cache/db,readonly")
 else
     bash "$repository/scripts/acquire_trivy.sh" "$scratch"
@@ -56,6 +57,9 @@ scan=(docker run --rm --pull never --platform linux/amd64 --network none --read-
     "$python_base" /trivy --cache-dir /cache image --offline-scan --skip-db-update --skip-java-db-update --no-progress)
 exit_status=0
 for service in api dashboard; do
+    if [[ $mode == acceptance ]]; then
+        python3 -ISB "$repository/scripts/verify_trivy_freshness.py" "$db/metadata.json"
+    fi
     read -r identity platform account < "$build/$service-image.txt"
     [[ $platform == linux/amd64 && $account == 10001:10001 ]]
     reference=$(jq -er '."image.name" // ."containerimage.name"' "$build/$service-build.json")

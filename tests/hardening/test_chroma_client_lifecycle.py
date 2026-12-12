@@ -36,3 +36,16 @@ def test_direct_collection_owns_client_until_released(monkeypatch, tmp_path):
     del collection
     gc.collect()
     assert client.close_calls == 1
+
+
+def test_environment_cannot_redirect_embedded_client(monkeypatch, tmp_path):
+    monkeypatch.setenv("CHROMA_API_IMPL", "chromadb.api.fastapi.FastAPI")
+    captured = {}
+
+    def inspect_client(**kwargs):
+        captured.update(kwargs)
+        return FakeClient()
+
+    monkeypatch.setattr(chroma_lifecycle.chromadb, "PersistentClient", inspect_client)
+    with chroma_lifecycle.persistent_client(tmp_path):
+        assert captured["settings"].chroma_api_impl == "chromadb.api.rust.RustBindingsAPI"

@@ -50,7 +50,11 @@ def _open_client(path):
     with _client_lock:
         return chromadb.PersistentClient(
             path=str(Path(path).resolve()),
-            settings=chromadb.config.Settings(anonymized_telemetry=False, allow_reset=False),
+            settings=chromadb.config.Settings(
+                chroma_api_impl="chromadb.api.rust.RustBindingsAPI",
+                anonymized_telemetry=False,
+                allow_reset=False,
+            ),
         )
 
 

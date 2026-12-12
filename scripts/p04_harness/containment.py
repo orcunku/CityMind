@@ -2,6 +2,7 @@
 
 import ctypes
 import errno
+import hashlib
 import os
 from pathlib import Path
 import resource
@@ -53,6 +54,41 @@ def prctl(option, value=0):
 def bind(source, target, flags):
     mount(source, target, flags=MS_BIND)
     mount(None, target, flags=MS_BIND | MS_REMOUNT | MS_NOSUID | flags)
+
+
+INIT = Path("/usr/sbin/docker-init")
+INIT_SHA256 = "47616ee7626d6875aa526f142ce3fdd468c199444eee7847bce91821b500e92a"
+
+
+def locked_init(mounts):
+    """Admit only the known read-only Codespaces file below private /usr."""
+    children = [row for line in mounts if (row := line.split(" - ", 1)[0].split())[4].startswith("/usr/")]
+    if not children:
+        return False
+    require(len(children) == 1 and len(children[0]) == 6
+            and children[0][3:5] == ["/usr/libexec/docker/docker-init", str(INIT)]
+            and "ro" in set(children[0][5].split(",")),
+            "unexpected /usr submount")
+    return True
+
+
+def bind_usr(target, expected, source_ids):
+    # A nonrecursive bind cannot detach locked mounts inherited across user
+    # namespaces. Check the sole exception before cloning and again after pivot.
+    with Path("/proc/self/mountinfo").open() as mounts:
+        if not locked_init(mounts):
+            bind(Path("/usr"), target, MS_RDONLY | MS_NODEV)
+            return
+    require(INIT.resolve(strict=True) == INIT and stat.S_ISREG(INIT.lstat().st_mode)
+            and INIT.stat().st_size == 845272
+            and hashlib.sha256(INIT.read_bytes()).hexdigest() == INIT_SHA256,
+            "unapproved docker-init")
+    source_ids[INIT] = mount_source_identity(INIT)
+    mount(Path("/usr"), target, flags=MS_BIND | MS_REC)
+    flags = MS_BIND | MS_REMOUNT | MS_RDONLY | MS_NOSUID | MS_NODEV
+    mount(None, target, flags=flags)
+    mount(None, target / "sbin/docker-init", flags=flags | MS_NOEXEC)
+    expected[str(INIT)] = {"ro", "nosuid", "nodev", "noexec"}
 
 
 def status(path="/proc/self/status"):
@@ -198,7 +234,10 @@ def prepare_root(root, scratch, sources, parent_namespaces, audit, control, *, p
             local.mkdir()
         else:
             local.touch(exist_ok=False)
-        bind(source, local, readonly)
+        if source == Path("/usr"):
+            bind_usr(local, expected, source_ids)
+        else:
+            bind(source, local, readonly)
         require(mount_source_identity(local) == source_ids[source], f"bind source changed: {source}")
         expected[str(source)] = {"ro", "nosuid", "nodev"}
     (root / "phase-control.json").touch()

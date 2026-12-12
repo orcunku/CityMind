@@ -102,3 +102,15 @@ def test_opaque_mapping_requires_verified_route_and_expected_errno(tmp_path, mon
         assert opaque == {(device, 123)}
     finally:
         os.close(fd)
+
+
+def test_private_usr_topology_is_closed():
+    check = KERNEL["locked_init"]
+    row = "42 1 8:1 /usr/libexec/docker/docker-init /usr/sbin/docker-init ro,nosuid,nodev - ext4 /dev/root rw"
+    assert not check([])
+    assert check([row])
+    for mounts in ([row, row], [row.replace("ro,", "rw,")], [row.replace("ro,", "root,")],
+                   [row.replace("sbin", "bin")], [row.replace("libexec", "local")],
+                   [row.replace(" - ", " shared:3 - ")]):
+        with pytest.raises(RuntimeError, match="unexpected /usr"):
+            check(mounts)
