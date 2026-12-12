@@ -45,3 +45,28 @@ def test_numeric_write_rejects_unsafe_schema_before_upsert(monkeypatch, tmp_path
                         lambda *args, **kwargs: collection._model)
     with pytest.raises(ValueError, match="automatic embedding"):
         vector_store.save_incident_vector(1, 25.0, "fresh", "normal", "review", tmp_path)
+
+
+@pytest.mark.parametrize("target", ["configuration", "schema"])
+def test_nested_embedding_cannot_hide_in_array(target):
+    from citymind.memory.chroma_lifecycle import explicit_embedding_configuration
+
+    config = {"hnsw": {"space": "l2"}, "embedding_function": None}
+    schema = {}
+    root = schema if target == "schema" else config
+    root["future"] = [{"embedding_function": {"type": "known", "name": "inert"}}]
+    collection = SimpleNamespace(configuration_json=config, _model=SimpleNamespace(serialized_schema=schema))
+    with pytest.raises(ValueError, match="automatic embedding"):
+        explicit_embedding_configuration(collection, "l2")
+
+
+@pytest.mark.parametrize("fault", ["cyclic", "wide"])
+def test_embedding_guard_has_finite_traversal(fault):
+    from citymind.memory.chroma_lifecycle import explicit_embedding_configuration
+
+    config = {"hnsw": {"space": "l2"}, "embedding_function": None}
+    schema = {}
+    schema["extra"] = schema if fault == "cyclic" else [0] * 4097
+    collection = SimpleNamespace(configuration_json=config, _model=SimpleNamespace(serialized_schema=schema))
+    with pytest.raises(ValueError, match="Oversized"):
+        explicit_embedding_configuration(collection, "l2")
