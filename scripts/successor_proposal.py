@@ -100,3 +100,54 @@ if __name__ == "__main__":
     parser.add_argument("seal_sha256")
     args = parser.parse_args()
     print(json.dumps(proposal(args.checkpoint, args.bundle_sha256, args.seal_sha256), sort_keys=True, indent=2))
+
+
+def review_only(record, detached, detached_sha256, *, checkout, source, modes,
+                execution, fresh_execution, now):
+    """Compare independently captured inputs. Never issue an execution receipt."""
+    def digest(raw):
+        return hashlib.sha256(raw).hexdigest()
+
+    def parse(raw):
+        value = json.loads(raw)
+        if type(value) is not dict or raw != (json.dumps(value, sort_keys=True, indent=2) + "\n").encode():
+            raise ValueError("noncanonical review input")
+        return value
+
+    if digest(detached) != detached_sha256:
+        raise ValueError("detached digest mismatch")
+    review = parse(detached)
+    if set(review) != {"schema", "proposal_sha256", "execution_sha256", "issued", "expires"} or (
+        review["schema"] != "citymind.p04.detached-review.v2"
+        or review["proposal_sha256"] != digest(record)
+    ):
+        raise ValueError("unexpected review or activation request")
+    issued, expires = review["issued"], review["expires"]
+    if not all(type(v) is int for v in (issued, expires, now)) or not issued <= now < expires:
+        raise ValueError("stale review interval")
+    candidate = parse(record)
+    if (candidate.get("status") != "PROPOSAL_ONLY"
+            or candidate.get("schema") != "citymind.p04.successor-review.v2"
+            or candidate.get("branch") != "p04-resume-09-implementation"
+            or candidate.get("ordinary") != [5054, ORDINARY]
+            or candidate.get("managed") != [96, MANAGED]
+            or candidate.get("seconds") != {"qualification": 150, "full_r2": 1620}
+            or candidate.get("i4_sha256") != I4):
+        raise ValueError("invalid successor proposal")
+    if checkout != {key: candidate[key] for key in ("head", "tree", "branch")}:
+        raise ValueError("checkout mismatch")
+    if digest(source) != candidate["source_sha256"] or digest(modes) != candidate["modes_sha256"]:
+        raise ValueError("content or mode drift")
+    entries = manifest(source)
+    if len(entries) != candidate["tracked_count"] or any(entries.get(k) != v for k, v in FIXED.items()):
+        raise ValueError("historical control or inventory drift")
+    if execution != fresh_execution or digest(execution) != review["execution_sha256"]:
+        raise ValueError("stale execution inventory")
+    inventory = json.loads(execution)
+    identity = {"head": checkout["head"], "tree": checkout["tree"],
+                "manifest_sha256": digest(source), "tracked_count": len(entries),
+                "path": "/home/codespace/citymind-p04-successor"}
+    if (inventory.get("schema") != 2 or inventory.get("roles", {}).get("successor") != identity
+            or not inventory.get("entries") or not inventory.get("native")):
+        raise ValueError("inventory belongs to another execution")
+    return {"status": "REVIEW_ONLY", "proposal_sha256": digest(record), "authorized": False}

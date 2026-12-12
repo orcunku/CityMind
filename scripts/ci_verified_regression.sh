@@ -18,6 +18,7 @@ docker run --rm --pull never --platform linux/amd64 --network none --read-only -
     --mount "type=bind,src=$output,dst=/evidence" --workdir /checkout \
     --env PATH=/usr/local/bin:/usr/bin:/bin --env HOME=/tmp --env TMPDIR=/fixture-artifacts \
     --env PIP_CONFIG_FILE=/dev/null \
+    --env OPENBLAS_NUM_THREADS=1 --env OMP_NUM_THREADS=1 --env MKL_NUM_THREADS=1 --env NUMEXPR_NUM_THREADS=1 \
     --env PYTHONPATH=/checkout/src:/checkout/scripts --env PYTHON_DOTENV_DISABLED=1 \
     --env PYTHONDONTWRITEBYTECODE=1 --env CITYMIND_OBSERVABILITY_ENABLED=false \
     --env CITYMIND_SECURITY_EVAL_ENABLED=false --env HF_HUB_OFFLINE=1 --env TRANSFORMERS_OFFLINE=1 \
